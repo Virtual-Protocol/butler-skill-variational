@@ -192,6 +192,13 @@ class PrecheckTests(Base):
         self.assertTrue(out["readable"])
         self.assertEqual(out["inTransitUsd"], 7.25)
 
+    def test_old_withdraw_still_running_reports_in_transit(self):
+        venue = self.venue(Fake(statuses={"k1": "running"}))
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5})
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertTrue(out["readable"])
+        self.assertEqual(out["inTransitUsd"], 7.25)
+
     def test_withdraw_unknown_is_unreadable(self):
         venue = self.venue(Fake(statuses={"k1": "unknown"}))
         venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
