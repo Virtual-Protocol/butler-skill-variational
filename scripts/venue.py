@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime
+from decimal import ROUND_DOWN, Decimal
 
 VENUE_ID = "variational"
 SITE_HOST = "omni.variational.io"
@@ -21,6 +22,8 @@ READ_WAIT_S = 70
 STEP_WAIT_S = 20
 BUCKET_S = 600
 READ_FRESH_S = 600
+STATE_TTL_S = 1200
+FEE_MARGIN_USD = 0.5
 
 
 def real_run(argv, env, timeout):
@@ -71,17 +74,48 @@ class Venue:
     def state_path(self, wallet_id):
         return os.path.join(self.home, ".venue-state", VENUE_ID, wallet_id + ".json")
 
-    def load_state(self, wallet_id):
+    def raw_state(self, wallet_id):
         try:
             with open(self.state_path(wallet_id)) as handle:
                 data = json.load(handle)
         except (OSError, ValueError):
-            return None
-        if isinstance(data, dict) and isinstance(data.get("key"), str) and data["key"]:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def load_state(self, wallet_id):
+        data = self.raw_state(wallet_id)
+        if isinstance(data.get("key"), str) and data["key"]:
             return data
         return None
 
+    def load_fee(self, wallet_id):
+        fee = num(self.raw_state(wallet_id).get("fee"))
+        return None if fee is None or fee < 0 else fee
+
     def save_state(self, wallet_id, state):
+        state = dict(state)
+        fee = self.load_fee(wallet_id)
+        if fee is not None and "fee" not in state:
+            state["fee"] = fee
+        self.write_state(wallet_id, state)
+
+    def save_fee(self, wallet_id, fee):
+        data = self.raw_state(wallet_id)
+        if data.get("fee") != fee:
+            data["fee"] = fee
+            self.write_state(wallet_id, data)
+
+    def clear_state(self, wallet_id):
+        fee = self.load_fee(wallet_id)
+        if fee is not None:
+            self.write_state(wallet_id, {"fee": fee})
+            return
+        try:
+            os.unlink(self.state_path(wallet_id))
+        except OSError:
+            pass
+
+    def write_state(self, wallet_id, state):
         path = self.state_path(wallet_id)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         handle, temp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
@@ -117,6 +151,18 @@ def num(value):
 def money(value):
     n = num(value)
     return None if n is None else round(max(0.0, n), 2)
+
+
+def expired(venue, state):
+    return venue.now() - (num(state.get("filedAt")) or 0) > STATE_TTL_S
+
+
+def min_cash(fee):
+    return max(MIN_CASH_USD, (1.0 if fee is None else fee) + FEE_MARGIN_USD)
+
+
+def round_down_cents(value):
+    return float(Decimal(repr(value)).quantize(Decimal("0.01"), rounding=ROUND_DOWN))
 
 
 def precheck_out(readable=True, reason=None, free=0.0, transit=0.0, positions=(), orders=(), held=()):
@@ -242,6 +288,18 @@ def teardown_stale(venue, row):
     return False, False
 
 
+def settled_empty(row, state):
+    if row is None:
+        return False
+    detail, value = row_figures(row)
+    if detail is None or value >= EMPTY_USD:
+        return False
+    if detail.get("positions") or detail.get("orders"):
+        return False
+    updated = parse_time(row.get("updatedAt"))
+    return updated is not None and updated > (num(state.get("filedAt")) or 0)
+
+
 def precheck(venue, wallet_id, address):
     if not EVM_RE.match(address):
         return precheck_out()
@@ -266,7 +324,7 @@ def precheck(venue, wallet_id, address):
             positions = position_rows(detail)
             orders = order_rows(detail)
             free = free_cash(detail, value)
-            if EMPTY_USD <= free < MIN_CASH_USD:
+            if EMPTY_USD <= free < min_cash(venue.load_fee(wallet_id)):
                 held.append(
                     {
                         "key": "cash",
@@ -288,6 +346,8 @@ def precheck(venue, wallet_id, address):
                 }
             )
     state = venue.load_state(wallet_id)
+    if state and expired(venue, state):
+        state = None
     if state:
         status, _ = venue.site_status(state["key"])
         step = str(state.get("step") or "")
@@ -299,7 +359,8 @@ def precheck(venue, wallet_id, address):
                     {"key": "inflight:" + step, "title": "Variational %s in progress" % step, "reservedUsd": None}
                 )
         elif step == "withdraw" and status != "done" and status not in ("not_done", "failed", "rejected", "not_found"):
-            return unreadable("withdrawal unconfirmed")
+            if not settled_empty(row, state):
+                return unreadable("withdrawal unconfirmed")
     return precheck_out(free=free, transit=transit, positions=positions, orders=orders, held=held)
 
 
@@ -395,6 +456,9 @@ def withdraw(venue, wallet_id, address, mode):
     if pinned_id != wallet_id or pinned_address.lower() != address.lower():
         return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "refused")])
     state = venue.load_state(wallet_id)
+    if state and state.get("step") != "read" and expired(venue, state):
+        state = None
+    unconfirmed = None
     if state and state.get("step") != "read":
         status, _ = venue.site_status(state["key"])
         if status in WAITING:
@@ -403,8 +467,7 @@ def withdraw(venue, wallet_id, address, mode):
                 mode, pending=[pending_row("inflight:" + str(state.get("step")), "Variational step in progress", amount)]
             )
         if state.get("step") == "withdraw" and status == "unknown":
-            amount = money(state.get("amountUsd")) or 0
-            return withdraw_out(mode, kept=[kept_row("cash", "Variational withdrawal", amount, "unreadable")])
+            unconfirmed = money(state.get("amountUsd")) or 0
     outcome, account = read_account(venue, wallet_id, state)
     if outcome == "pending":
         return withdraw_out(mode, pending=[pending_row("account", "Variational account read", 0)])
@@ -415,12 +478,23 @@ def withdraw(venue, wallet_id, address, mode):
         return withdraw_out(mode)
     withdrawable = fact_number(facts, "Withdrawable")
     fee = fact_number(facts, "Transfer fee")
+    if fee is not None and fee >= 0:
+        venue.save_fee(wallet_id, fee)
     found, row = find_row(venue, address)
     if not found:
         return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
     detail = None
+    cash_value = 0.0
     if row is not None:
-        detail, _ = row_figures(row)
+        detail, cash_value = row_figures(row)
+    if unconfirmed is not None:
+        flat = row is None or (
+            cash_value < EMPTY_USD and not (detail and (detail.get("positions") or detail.get("orders")))
+        )
+        if withdrawable is None or withdrawable >= EMPTY_USD or not flat:
+            return withdraw_out(mode, kept=[kept_row("cash", "Variational withdrawal", unconfirmed, "unreadable")])
+        venue.clear_state(wallet_id)
+        return withdraw_out(mode)
     positions = position_rows(detail) if detail else []
     orders = detail.get("orders") or [] if detail else []
     moved, pending, kept = [], [], []
@@ -482,11 +556,11 @@ def withdraw(venue, wallet_id, address, mode):
         if withdrawable is None or withdrawable >= MIN_CASH_USD:
             kept.append(kept_row("cash", "Variational cash", money(withdrawable) or 0, "unreadable"))
         return withdraw_out(mode, moved, pending, kept)
-    if withdrawable < max(MIN_CASH_USD, fee + 0.5):
+    if withdrawable < min_cash(fee):
         if withdrawable >= EMPTY_USD:
             kept.append(kept_row("cash", "Variational cash", money(withdrawable), "below_minimum"))
         return withdraw_out(mode, moved, pending, kept)
-    amount = round(withdrawable, 2)
+    amount = round_down_cents(withdrawable)
     result, _ = file_step(
         venue,
         wallet_id,

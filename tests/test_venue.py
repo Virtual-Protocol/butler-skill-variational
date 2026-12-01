@@ -138,6 +138,38 @@ class PrecheckTests(Base):
         self.assertEqual(out["freeUsd"], 0)
         self.assertEqual(out["held"][0]["valueUsd"], 0.5)
 
+    def test_cash_in_the_minimum_band_is_held_with_default_fee(self):
+        fake = Fake(platforms=[row(equity=1.2, value=1.2)])
+        out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+        self.assertEqual(out["freeUsd"], 0)
+        self.assertEqual(out["held"][0]["valueUsd"], 1.2)
+
+    def test_cash_band_follows_the_saved_fee(self):
+        venue = self.venue(Fake(platforms=[row(equity=1.2, value=1.2)]))
+        venue.save_fee(WALLET, 0.1)
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertEqual(out["freeUsd"], 1.2)
+        self.assertEqual(out["held"], [])
+        venue.save_fee(WALLET, 1.0)
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertEqual(out["freeUsd"], 0)
+        self.assertEqual(len(out["held"]), 1)
+
+    def test_withdraw_unknown_clears_when_row_is_empty_and_newer(self):
+        fake = Fake(platforms=[row(equity=0, value=0, updated="2026-12-01T10:00:00Z")], statuses={"k1": "unknown"})
+        venue = self.venue(fake)
+        filed = int(v.parse_time("2026-12-01T09:00:00Z"))
+        self.clock[0] = filed + 60
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": filed})
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertTrue(out["readable"])
+
+    def test_old_withdraw_unknown_is_ignored(self):
+        venue = self.venue(Fake(statuses={"k1": "unknown"}))
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5})
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertTrue(out["readable"])
+
     def test_tearing_down_with_stale_row_is_to_be_checked(self):
         duties = [{"id": "d1", "disabledReason": "tearing_down", "enabledChangedAt": "2026-12-01T11:00:00Z"}]
         fake = Fake(platforms=[row(duty_id="d1", updated="2026-12-01T10:00:00Z", value=0, equity=0)], duties=duties)
@@ -154,7 +186,7 @@ class PrecheckTests(Base):
 
     def test_withdraw_running_counts_as_in_transit(self):
         venue = self.venue(Fake(statuses={"k1": "running"}))
-        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": 1})
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
         out = v.precheck(venue, WALLET, ADDRESS)
         self.check_precheck_shape(out)
         self.assertTrue(out["readable"])
@@ -162,7 +194,7 @@ class PrecheckTests(Base):
 
     def test_withdraw_unknown_is_unreadable(self):
         venue = self.venue(Fake(statuses={"k1": "unknown"}))
-        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": 1})
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
         out = v.precheck(venue, WALLET, ADDRESS)
         self.check_precheck_shape(out)
         self.assertFalse(out["readable"])
@@ -170,7 +202,7 @@ class PrecheckTests(Base):
 
     def test_other_step_in_flight_is_an_order_row(self):
         venue = self.venue(Fake(statuses={"k2": "queued"}))
-        venue.save_state(WALLET, {"step": "close", "key": "k2", "market": "ETH", "filedAt": 1})
+        venue.save_state(WALLET, {"step": "close", "key": "k2", "market": "ETH", "filedAt": int(self.clock[0])})
         out = v.precheck(venue, WALLET, ADDRESS)
         self.assertEqual(out["orders"][0]["title"], "Variational close in progress")
 
@@ -234,7 +266,7 @@ class WithdrawTests(Base):
     def test_in_flight_step_returns_pending_without_filing(self):
         fake = Fake(platforms=[row([], [])], statuses={"k1": "running"})
         venue = self.venue(fake, env=PINNED)
-        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 5.0, "filedAt": 1})
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 5.0, "filedAt": int(self.clock[0])})
         out = v.withdraw(venue, WALLET, ADDRESS, "all")
         self.assertEqual(len(out["pending"]), 1)
         self.assertEqual(fake.money_steps(), [])
@@ -250,6 +282,64 @@ class WithdrawTests(Base):
         fake = Fake(platforms=[row([], [])], account=facts(withdrawable="1.2 USDC", fee="1.0 USDC per deposit or withdrawal"))
         out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
         self.assertEqual(out["kept"][0]["reason"], "below_minimum")
+
+    def withdraw_amount(self, withdrawable):
+        fake = Fake(platforms=[row([], [])], account=facts(withdrawable=withdrawable))
+        out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+        call = [c for c in fake.calls if c[3:4] == ["withdraw"]][0]
+        return call[call.index("--amount") + 1], out
+
+    def test_amount_rounds_down_to_cents(self):
+        self.assertEqual(self.withdraw_amount("12.505921 USDC")[0], "12.50")
+        self.assertEqual(self.withdraw_amount("18.736")[0], "18.73")
+        self.assertEqual(self.withdraw_amount("20.00")[0], "20.00")
+        self.assertEqual(self.withdraw_amount("12.50 USDC")[0], "12.50")
+        self.assertEqual(self.withdraw_amount("12.509999")[1]["moved"][0]["valueUsd"], 12.5)
+
+    def test_unknown_withdraw_with_empty_account_clears(self):
+        fake = Fake(
+            platforms=[row([], [], equity=0, value=0)],
+            account=facts(withdrawable="0.00 USDC"),
+            statuses={"k1": "unknown"},
+        )
+        venue = self.venue(fake, env=PINNED)
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(out, "all")
+        self.assertEqual((out["moved"], out["pending"], out["kept"]), ([], [], []))
+        self.assertIsNone(venue.load_state(WALLET))
+        self.assertEqual(venue.load_fee(WALLET), 0.1)
+
+    def test_unknown_withdraw_with_cash_stays_unreadable(self):
+        fake = Fake(platforms=[row([], [])], statuses={"k1": "unknown"})
+        venue = self.venue(fake, env=PINNED)
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(out["kept"][0]["reason"], "unreadable")
+        self.assertEqual(fake.money_steps(), [])
+        self.assertIsNotNone(venue.load_state(WALLET))
+
+    def test_old_unknown_state_is_ignored_in_withdraw(self):
+        fake = Fake(platforms=[row([], [])], statuses={"k1": "unknown"})
+        venue = self.venue(fake, env=PINNED)
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5})
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(fake.money_steps(), ["withdraw"])
+        self.assertEqual(out["moved"][0]["valueUsd"], 12.5)
+
+    def test_old_in_flight_state_is_ignored_in_withdraw(self):
+        fake = Fake(platforms=[row([], [])], statuses={"k1": "running"})
+        venue = self.venue(fake, env=PINNED)
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5})
+        v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(fake.money_steps(), ["withdraw"])
+
+    def test_withdraw_keeps_the_fee_through_later_steps(self):
+        fake = Fake(platforms=[row([], [])], account=facts(fee="0.8 USDC per deposit or withdrawal"))
+        venue = self.venue(fake, env=PINNED)
+        v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(venue.load_fee(WALLET), 0.8)
+        self.assertIsNotNone(venue.load_state(WALLET))
 
     def test_cash_never_closes(self):
         fake = Fake(platforms=[row([position()], [order(kind="tp")])])

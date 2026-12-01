@@ -8,6 +8,9 @@
 - New `scripts/venue.py`: when a duty is deleted, it cancels orders, closes positions and
   withdraws from the duty's Variational account. It needs `python3`.
 - New failure codes in `references/failures.md`.
+- Teardown fixes in `scripts/venue.py`: the withdraw amount rounds down to cents (Omni refuses
+  more than the max), an `unknown` withdraw or an old state entry (over 20 minutes) no longer
+  blocks teardown, and precheck uses the same cash minimum as withdraw.
 - Needs the server and Butler versions that allow duty runs.
 
 ## 2.1.1

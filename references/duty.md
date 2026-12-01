@@ -34,7 +34,9 @@ to that wallet. The owner sees a bind card.
 ## Calling commands
 
 - Use the bare name: `["acp", "site", "variational", ...]`. Never a full path.
-- Every `acp site` call carries `--idempotency-key`, reads too.
+- In a duty, every `acp site` call carries `--idempotency-key`, reads too: the duty lint
+  refuses a call without one. This is the duty case only. In chat, reads never take a key
+  (`SKILL.md`).
 - A read gets a new key each tick: the slot plus `SERVICE_ID`.
 - Take figures from the `facts` labels: `Withdrawable`, `Transfer fee`.
 
