@@ -199,6 +199,20 @@ class PrecheckTests(Base):
         self.assertTrue(out["readable"])
         self.assertEqual(out["inTransitUsd"], 7.25)
 
+    def test_expired_settled_step_is_cleared_once_and_keeps_fee(self):
+        fake = Fake(statuses={"k1": "done"})
+        venue = self.venue(fake)
+        venue.save_fee(WALLET, 0.1)
+        venue.save_state(WALLET, {"step": "close", "key": "k1", "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5})
+        v.precheck(venue, WALLET, ADDRESS)
+        self.assertEqual(len([c for c in fake.calls if c[:3] == ["acp", "site", "status"]]), 1)
+        self.assertIsNone(venue.load_state(WALLET))
+        self.assertEqual(venue.load_fee(WALLET), 0.1)
+        fake.calls.clear()
+        v.precheck(venue, WALLET, ADDRESS)
+        self.assertEqual([c for c in fake.calls if c[:3] == ["acp", "site", "status"]], [])
+        self.assertEqual(venue.load_fee(WALLET), 0.1)
+
     def test_withdraw_unknown_is_unreadable(self):
         venue = self.venue(Fake(statuses={"k1": "unknown"}))
         venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})

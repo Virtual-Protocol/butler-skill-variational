@@ -350,6 +350,7 @@ def precheck(venue, wallet_id, address):
     if state:
         status, _ = venue.site_status(state["key"])
         if status not in WAITING and expired(venue, state):
+            venue.clear_state(wallet_id)
             state = None
     if state:
         step = str(state.get("step") or "")
