@@ -51,7 +51,10 @@ has a daily number of them. When few are left, `open` and `deposit` are refused
 
 ## Deposit once
 
-1. File `deposit` once. Save its key in the duty's state before you send it.
+1. File `deposit` once, for the duty wallet's Arbitrum USDC rounded down to the cent:
+   `math.floor(usdc * 100) / 100`. Never `round()`: 4.476661 rounds up to 4.48, more than the
+   wallet holds, and the deposit is refused. Round every amount you send down the same way.
+   Save its key in the duty's state before you send it.
 2. Run `acp site status <key>` until it says `done`.
 3. Then read the account.
 
