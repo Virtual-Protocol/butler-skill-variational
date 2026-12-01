@@ -213,6 +213,16 @@ class PrecheckTests(Base):
         self.assertEqual([c for c in fake.calls if c[:3] == ["acp", "site", "status"]], [])
         self.assertEqual(venue.load_fee(WALLET), 0.1)
 
+    def test_expired_withdraw_with_failed_status_read_stays_unreadable(self):
+        venue = self.venue(Fake())
+        venue.save_state(
+            WALLET, {"step": "withdraw", "key": "k9", "amountUsd": 7.25, "filedAt": int(self.clock[0]) - v.STATE_TTL_S - 5}
+        )
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.check_precheck_shape(out)
+        self.assertFalse(out["readable"])
+        self.assertEqual(venue.load_state(WALLET)["key"], "k9")
+
     def test_withdraw_unknown_is_unreadable(self):
         venue = self.venue(Fake(statuses={"k1": "unknown"}))
         venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})

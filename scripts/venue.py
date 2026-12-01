@@ -349,7 +349,7 @@ def precheck(venue, wallet_id, address):
     status = None
     if state:
         status, _ = venue.site_status(state["key"])
-        if status not in WAITING and expired(venue, state):
+        if status is not None and status not in WAITING and expired(venue, state):
             venue.clear_state(wallet_id)
             state = None
     if state:
