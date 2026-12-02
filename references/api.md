@@ -68,7 +68,8 @@ re-run with a new key: run account.mjs and orders.mjs first.
 An open or a limit first makes the market's leverage what the owner asked. When Variational
 already shows that leverage, nothing happens. Otherwise the script files the server's
 `leverage` card with the key `<KEY>:lev` (in chat the owner approves it; an own-wallet duty
-needs none) and waits for it.
+needs none) and waits for it. The card carries the key's network; a server on another network
+ is refused as `ENV_MISMATCH`.
 
 - `pending_owner_approval` or `leverage_running`: no order went out. Tell the owner to approve
   the leverage card. Once `acp site status <KEY>:lev` says `done`, run the same command with

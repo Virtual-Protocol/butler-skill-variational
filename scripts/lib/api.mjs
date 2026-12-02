@@ -145,7 +145,7 @@ export function createClient({ key, fetch: fetchFn = globalThis.fetch, now = Dat
           continue;
         }
       }
-      if (method !== "GET" && res.status >= 500 && !err.errorCode) {
+      if (method !== "GET" && res.status >= 500 && (!err.errorCode || err.errorCode === "internal_error")) {
         throw new ApiError({ status: res.status, errorCode: "outcome_unknown", message: "Variational did not say whether the request went through.", requestId: err.requestId });
       }
       throw err;

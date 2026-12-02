@@ -121,7 +121,7 @@ test("5. leverage 50 asked 1: leverage card, ledger done, then the order", async
   assert.equal(env.status, "done");
   const acp = site.acpCalls();
   assert.equal(acp.length, 1);
-  assert.deepEqual(acp[0].argv, ["acp", "site", "variational", "leverage", "--market", "BTC", "--leverage", "1", "--idempotency-key", `${KEY}:lev`, "--json"]);
+  assert.deepEqual(acp[0].argv, ["acp", "site", "variational", "leverage", "--market", "BTC", "--leverage", "1", "--network", "testnet", "--idempotency-key", `${KEY}:lev`, "--json"]);
   assert.equal(acp[0].opts.env.BUTLER_SITE_WAIT_MS, "3000");
   assert.ok(acp[0].opts.timeoutMs <= 25_000);
   assert.deepEqual(site.calls[0].argv, ["bevo-read", "get", `/exec-requests/${KEY}:lev`, "--param", "route=site"]);
@@ -161,10 +161,18 @@ test("7. leverage done on another network or wallet: nothing sent", async () => 
     assert.equal(env.error?.code, code);
     assert.equal(api.posts().length, 0);
   }
-  const refused = fakeSite({ acp: { status: "refused", code: "SITE_ACTION_NOT_ENABLED", message: "Variational leverage is switched off" } });
+  const refused = fakeSite({ acp: { status: "refused", code: "SITE_ACTION_NOT_ENABLED", httpStatus: 400, error: "Variational leverage is switched off" } });
   const api = openApi({ positions: [ok(zeroPosition("50"))] });
   const env = await run(openMain, OPEN, setup({ api, site: refused }).deps);
   assert.equal(env.error.code, "LEVERAGE_UNAVAILABLE");
+  assert.equal(api.posts().length, 0);
+});
+
+test("7b. server refuses the network: ENV_MISMATCH and no order", async () => {
+  const refused = fakeSite({ acp: { status: "refused", code: "SITE_BAD_ARGS", httpStatus: 400, error: "network must match the server's Variational network" } });
+  const api = openApi({ positions: [ok(zeroPosition("50"))] });
+  const env = await run(openMain, OPEN, setup({ api, site: refused }).deps);
+  assert.equal(env.error.code, "ENV_MISMATCH");
   assert.equal(api.posts().length, 0);
 });
 
@@ -231,6 +239,13 @@ test("12. outcome_unknown: lookup hit continues, miss is ORDER_UNKNOWN", async (
   assert.equal(net.posts().length, 1);
   const dup = openApi({ post: { status: 409, body: { error_code: "duplicate_client_order_id", error_message: "dup", order: filled() } } });
   assert.equal((await run(openMain, OPEN, setup({ api: dup }).deps)).status, "done");
+});
+
+test("12b. POST 500 internal_error is unknown: lookup hit is done, no second POST", async () => {
+  const api = openApi({ post: { status: 500, body: { error_code: "internal_error", error_message: "boom" } }, lookup: [ok({ results: [] }), ok({ results: [filled()] })] });
+  const env = await run(openMain, OPEN, setup({ api }).deps);
+  assert.equal(env.status, "done");
+  assert.equal(api.posts().length, 1);
 });
 
 test("13. rejected at execution: ORDER_REJECTED", async () => {

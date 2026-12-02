@@ -89,16 +89,16 @@ export async function readSiteRequest(key, { runCommand: run = runCommand } = {}
   });
 }
 
-export async function fileSiteLeverage({ asset, leverage, key }, { runCommand: run = runCommand, timeoutMs = ACP_TIMEOUT_CAP_MS } = {}) {
-  const argv = ["acp", "site", "variational", "leverage", "--market", asset, "--leverage", String(leverage), "--idempotency-key", key, "--json"];
+export async function fileSiteLeverage({ asset, leverage, key, network }, { runCommand: run = runCommand, timeoutMs = ACP_TIMEOUT_CAP_MS } = {}) {
+  const argv = ["acp", "site", "variational", "leverage", "--market", asset, "--leverage", String(leverage), "--network", network, "--idempotency-key", key, "--json"];
   const res = await run(argv, { timeoutMs, env: { BUTLER_SITE_WAIT_MS: SITE_WAIT_ENV_MS } });
   if (res.code === "ENOENT") return { code: "ENOENT", message: "acp is not available here." };
   const obj = lastJsonObject(res.stdout) ?? lastJsonObject(res.stderr);
   if (obj && obj.status === "refused") {
-    return { code: typeof obj.code === "string" ? obj.code : "SITE_REFUSED", message: String(obj.message ?? obj.code ?? "refused").slice(0, 300) };
+    return { code: typeof obj.code === "string" ? obj.code : "SITE_REFUSED", message: String(obj.error ?? obj.message ?? obj.code ?? "refused").slice(0, 300) };
   }
   if (obj && typeof obj.code === "string" && !obj.status) {
-    return { code: obj.code, message: String(obj.message ?? obj.error ?? obj.code).slice(0, 300) };
+    return { code: obj.code, message: String(obj.error ?? obj.message ?? obj.code).slice(0, 300) };
   }
   return null;
 }
@@ -114,6 +114,17 @@ export function refusalError(refusal, key) {
     case "VARIATIONAL_DUTY_NOT_AUTO":
     case "VARIATIONAL_DUTY_BROWSER_RESERVE":
       return unavailable(refusal.message, data);
+    case "SITE_BAD_ARGS":
+      if (/network/i.test(refusal.message)) {
+        return new SkillError("ENV_MISMATCH", refusal.message, {
+          hint: "Nothing was ordered. Tell the owner the server and the key point at different Variational networks.",
+          data,
+        });
+      }
+      return new SkillError("LEVERAGE_NOT_SET", refusal.message, {
+        hint: "Nothing was ordered and the leverage did not change. Relay the message.",
+        data,
+      });
     case "SITE_DUTY_NOT_ALLOWED":
       return new SkillError("LEVERAGE_NOT_ALLOWED", refusal.message, {
         hint: "Nothing was ordered. A leverage change is not allowed from here; tell the owner.",
@@ -132,8 +143,8 @@ export function refusalError(refusal, key) {
   }
 }
 
-export function leverageOutcome(view, { asset, leverage, env, wallet }) {
-  const siteKey = view?.requestKey ?? null;
+export function leverageOutcome(view, { asset, leverage, env, wallet, key }) {
+  const siteKey = key;
   const summary = typeof view?.summary === "string" ? view.summary.slice(0, 300) : null;
   switch (view?.status) {
     case "done":
@@ -196,7 +207,7 @@ export function leverageOutcome(view, { asset, leverage, env, wallet }) {
 export async function ensureMarketLeverage({ asset, leverage, key, apiKey, wallet }, deps) {
   const run = deps.runCommand;
   const left = deps.budgetLeftMs;
-  const target = { asset, leverage, env: apiKey.env, wallet };
+  const target = { asset, leverage, env: apiKey.env, wallet, key };
   let view = await readSiteRequest(key, { runCommand: run });
   if (view === null) {
     const timeoutMs = Math.min(ACP_TIMEOUT_CAP_MS, left() - ACP_TIMEOUT_RESERVE_MS);
@@ -206,7 +217,7 @@ export async function ensureMarketLeverage({ asset, leverage, key, apiKey, walle
         data: { siteKey: key },
       });
     }
-    const refusal = await fileSiteLeverage({ asset, leverage, key }, { runCommand: run, timeoutMs });
+    const refusal = await fileSiteLeverage({ asset, leverage, key, network: apiKey.env }, { runCommand: run, timeoutMs });
     if (refusal) throw refusalError(refusal, key);
     view = await readSiteRequest(key, { runCommand: run });
   }
