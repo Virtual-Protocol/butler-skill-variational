@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.0.0
+
+- Builder API path (testnet today) when the vault holds a trading key for the wallet;
+  opens/limits set leverage through the server's `leverage` card first (needs bevo-server
+  with `VARIATIONAL_LEVERAGE_ACTION_ENABLED`); Node 22+, no npm packages; without a key
+  nothing changes.
+- Step 0 runs `scripts/status.mjs` once per errand to pick the path (`api`, `site` or
+  `stop`); `references/api.md` holds every script, code and key rule.
+- The step-2 notes on more margin and on a deposit moved to `references/flows.md`
+  (§ More margin, § Before a deposit); what they say is unchanged.
+
 ## 2.1.1
 
 - Variational opened to everyone and needs no access code any more. The skill says so

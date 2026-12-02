@@ -1,8 +1,8 @@
 ---
 name: variational
-description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions and orders (read live, never from memory), deposit, open, close, limit, TP/SL, cancel, withdraw, each act a card."
-version: 2.1.1
-metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order"],"requires":{"bins":["acp","bevo-read"]}}}
+description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders, deposit, open, close, limit, TP/SL, cancel, withdraw; cards, or scripts with a trading key."
+version: 3.0.0
+metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational leverage"],"requires":{"bins":["acp","bevo-read","bevo-wallet","node"]}}}
 ---
 
 ## When to use
@@ -58,6 +58,13 @@ this skill says which action fits an ask and what Variational's answers mean.
 
 ## Procedure
 
+0. [FIXED] **Pick the path, once per errand:**
+   `node "${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts/status.mjs"` (`scripts/status.mjs`).
+   `data.path` `api`: reads, open, close, reverse, limit, TP/SL and cancel run as scripts
+   (`references/api.md`); "Never file an open" still holds for them. Deposit, withdraw, margin and
+   sign-up stay `acp site` (never for a `testnet` key: that is test money). `site`, or the script
+   missing or failing: steps 1-4. `stop`: say what it says, file nothing. Never ask for a key or take one pasted.
+
 1. [FIXED] Read the account, before any act and whenever asked:
 
    ```sh
@@ -101,16 +108,9 @@ this skill says which action fits an ask and what Variational's answers mean.
      names: never offer one at another leverage. Never judge it from withdrawable or balance.
    - **Close, reverse, margin, TP/SL**: only on a market they hold. `margin` needs an
      isolated position.
-   - **More margin on an isolated position**: `--amount` is the new total, not the change:
-     the read's margin plus what they add, to the cent ($0.965354 + $1 → `1.97`). It comes
-     out of the cross balance: name any cross position and say its liquidation moves
-     closer. After it, say only what the result says about each liquidation.
+   - **More margin, or a deposit**: references/flows.md § More margin, § Before a deposit.
    - **TP/SL**: each position's own line says its take profit and stop loss. Never carry one
      position's to another; "unknown" is not "none".
-   - **Deposit**: Butler's wallet must hold the USDC on Arbitrum. Check first with
-     `bevo-read get /user-assets --param token=USDC --param fresh=1`. If it holds less,
-     offer a bridge only from a chain that holds enough, never more than it holds; if
-     none does, say how much there is.
    - **Withdraw**: at most what the read showed as withdrawable.
    - **Deposit or withdraw, the fee**: say it before filing, from the read's `Transfer fee`:
      depositing X adds X less the fee, withdrawing X sends X less the fee. If the read says

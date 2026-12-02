@@ -21,7 +21,11 @@ One Butler skill, published by the
   means
 - `CHANGELOG.md` - one entry per version; every change bumps `version` in SKILL.md
 
-No helper script: every step is a command the Butler sandbox already has.
+- `scripts/` - Node scripts (built-ins only, Node 22+, no npm packages) that trade through
+  Variational's Builder API when the vault holds a trading key for Butler's wallet; without
+  a key every step stays an `acp site variational` card (`references/api.md`)
+- `test/` - offline tests: `node --test test/`
+- `dev/` - a local signer and file vault for running the scripts from a Mac (`dev/README.md`)
 
 Validate locally:
 

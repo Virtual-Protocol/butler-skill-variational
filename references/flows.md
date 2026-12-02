@@ -12,7 +12,7 @@ key (SKILL.md § Idempotency and retries): `var:eth:long:150usd:20261027-1244:de
 1. `account --market ETH --side long --usd 150`: no account yet. The trade needs about $50 of margin ($150 at
    3x). The `Market ETH` line must say open, with a smallest long at or under $150; if
    not, say so and stop here, before any card.
-2. Check Butler's USDC on Arbitrum (`SKILL.md` step 2). Short: offer a bridge, and only
+2. Check Butler's USDC on Arbitrum (§ Before a deposit). Short: offer a bridge, and only
    once they agree.
 3. `signup`: your owner approves its card (no code needed). Wait for `done`.
 4. `deposit`. Wait for `done`.
@@ -50,3 +50,17 @@ key (SKILL.md § Idempotency and retries): `var:eth:long:150usd:20261027-1244:de
 1. `account`. One `close` per open position, one at a time.
 2. `cancel` each market with resting orders (`orders` lists them).
 3. `account` again, then one `withdraw` of `Withdrawable`.
+
+## More margin
+
+On an isolated position, `--amount` is the new total, not the change: the read's margin plus
+what they add, to the cent ($0.965354 + $1 → `1.97`). It comes out of the cross balance: name
+any cross position and say its liquidation moves closer. After it, say only what the result
+says about each liquidation.
+
+## Before a deposit
+
+Butler's wallet must hold the USDC on Arbitrum. Check first with
+`bevo-read get /user-assets --param token=USDC --param fresh=1`. If it holds less, offer a
+bridge only from a chain that holds enough, never more than it holds; if none does, say how
+much there is.
