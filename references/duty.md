@@ -81,7 +81,8 @@ If a market is closed, its close waits until the market opens.
   (for example `var-pts:2026-12-04:svc_123`). A same-day replay returns the first answer and opens
   no browser.
 - Variational drops points weekly. After each drop, tell the owner the new week's points once, from
-  `Points last drop`.
+  `Points last drop`: only when its dates differ from the ones saved in the duty's state, then save
+  the new dates.
 - On `Airdrop terms: required, not signed ...`, do nothing more: the owner was already told. Never
   sign, never open Omni.
 - The duty wallet is kept after the duty is deleted, and cannot be archived while it has a
