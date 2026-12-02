@@ -89,37 +89,34 @@
   },
   "notes": {
     "deposited": {
-      "text": "Deposited ${amount} USDC into Variational; its transfer fee is ${fee} · each round opens a ${size} {market} position",
+      "text": "Deposited ${amount}; ${size} {market} a round",
       "kind": "progress"
     },
     "opened": {
-      "text": "Round {round}: opened a {side} of {size} {market} at ${price} · it closes in about {hold} min",
+      "text": "Round {round}: {side} {market} at ${price}",
       "kind": "progress"
     },
     "closed_one": {
-      "text": "Round {round} {side} closed at ${price} · about ${pnl} on the price move, before fees · {left} rounds to go",
+      "text": "Round {round} closed at ${price}; ${pnl}",
       "kind": "progress"
     },
     "finished": {
-      "text": "Done: {rounds} rounds on {market}, nothing left open · about ${total} on price moves, before fees · delete this duty to bring the money home",
+      "text": "Done: {rounds} rounds; ${total}; delete the duty to get the money back",
       "push": "Variational farm done"
     },
-    "closed_elsewhere": {
-      "text": "Round {round}: the {market} position was already closed on Variational, by you or a liquidation · the next round opens as planned",
-      "push": "Variational position already closed"
-    },
-    "too_small": "A ${size} {market} position is below Variational's smallest order · nothing was opened · delete this duty to bring the money home, or file one with more money",
+    "closed_elsewhere": "Round {round}: {market} was already closed",
+    "too_small": "${size} is below Variational's smallest order; delete the duty to get the money back",
     "open_failed": {
-      "text": "Variational would not take the open 3 times in a row · {why} · nothing is open · delete this duty to bring the money home",
+      "text": "Open refused 3 times: {why}; delete the duty to get the money back",
       "push": "Variational farm stopped"
     },
     "setup_failed": {
-      "text": "Setup did not finish: {why} · nothing was opened · delete this duty to bring the money home",
+      "text": "Setup stopped: {why}; delete the duty to get the money back",
       "push": "Variational farm stopped"
     },
-    "bad_market": "{market} is not a market on Variational · nothing was opened · delete this duty to bring the money home",
-    "needs_auto": "This duty's wallet does not sign by itself, so it cannot trade on Variational · turn on auto-execute for it, then resume it",
-    "needs_own_wallet": "Variational runs only from a duty's own wallet · file this duty again with a new wallet of its own",
-    "bad_settings": "This duty cannot run: {why}"
+    "bad_market": "{market} is not on Variational",
+    "needs_auto": "Turn on auto-execute, then resume",
+    "needs_own_wallet": "File it again with a new wallet",
+    "bad_settings": "Cannot run: {why}"
   }
 }

@@ -452,6 +452,11 @@ class VariationalFarmTest(unittest.TestCase):
         self.assertEqual(calls(var, "open"), [])
         self.assertLessEqual(len(calls(var, "account")), 8)
 
+    def test_status_and_notes_fit_the_servers_1024_char_env_value(self):
+        recipe = json.loads((DUTY.parent / "recipe.json").read_text())
+        for field in ("status", "notes"):
+            self.assertLessEqual(len(json.dumps(recipe[field], separators=(",", ":"))), 1024, field)
+
     def test_at_most_eight_opens_in_any_24_hours(self):
         clock = Clock()
         var = ready_var(clock)
