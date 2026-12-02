@@ -30,6 +30,8 @@ SIZE_SHARE = 0.9
 UNCLEAR_LIMIT = 6
 REFUSED_OPENS_LIMIT = 3
 SETUP_TRIES = 3
+DEPOSIT_WAIT_S = 3600
+DEPOSIT_RECHECK_S = 900
 SAME_KEY_REFUSALS = 3
 WAIT_LONG_S = 3600
 FEE_RETRY_S = 1800
@@ -413,6 +415,9 @@ def file_bridge(wallet, bridge):
 
 
 def setup():
+    if get("deposit_unclear"):
+        deposit_step(None)
+        return
     funds = fund_step()
     if not get("signed_up"):
         signup_step()
@@ -589,7 +594,12 @@ def verify_deposit(facts):
         unclear("the Variational balance could not be read")
         return
     if balance < MIN_USDC:
-        bevo.done("setup_failed", why="the deposit's result is unclear and Variational shows no balance")
+        since = num(get("deposit_unclear_at")) or time.time()
+        if time.time() - since < DEPOSIT_WAIT_S:
+            put(deposit_unclear_at=since, verify="deposit", wait_until=time.time() + DEPOSIT_RECHECK_S)
+            bevo.status("depositing")
+            return
+        bevo.done("setup_failed", why="the deposit's result is unclear and Variational shows no balance after an hour")
         return
     if get("fee") is None:
         fee = fact_number(facts, "Transfer fee", FEE_RE)
@@ -604,7 +614,7 @@ def take_deposit(pending, answer):
         funded(amount - num(get("fee")), amount)
         return
     if status == "unknown":
-        put(deposit_unclear=True, verify="deposit")
+        put(deposit_unclear=True, deposit_unclear_at=time.time(), verify="deposit")
         bevo.status("depositing")
         return
     if status in ("failed", "rejected") and soft_failure(answer):

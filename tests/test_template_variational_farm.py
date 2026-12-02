@@ -436,8 +436,21 @@ class VariationalFarmTest(unittest.TestCase):
         var.script["deposit"] = [{"status": "unknown", "summary": "the result is unclear"}]
         fake = run(var, clock, ticks=4)
         self.assertEqual(len(calls(var, "deposit")), 1)
+        self.assertEqual(fake.dones, [])
+        var.do_deposit({"amount": "4.47"})
+        fake = run(var, clock, ticks=6, state=fake.state)
+        self.assertEqual(len(calls(var, "deposit")), 1)
+        self.assertGreaterEqual(len(calls(var, "open")), 1)
+        self.assertNotIn("bridging", [s for s, _ in fake.statuses])
+
+        clock = Clock()
+        var = Variational(clock)
+        var.script["deposit"] = [{"status": "unknown", "summary": "the result is unclear"}]
+        fake = run(var, clock, ticks=20)
+        self.assertEqual(len(calls(var, "deposit")), 1)
         self.assertEqual(fake.dones[-1][0], "setup_failed")
         self.assertEqual(calls(var, "open"), [])
+        self.assertLessEqual(len(calls(var, "account")), 8)
 
     def test_at_most_eight_opens_in_any_24_hours(self):
         clock = Clock()
