@@ -1,7 +1,8 @@
 # Reading Variational
 
-Three reads, none a card: they move nothing. `account` and `orders` are slow: run one once
-per errand, never in a loop. `markets` takes seconds. All are chat only.
+Four reads, none a card: they move nothing. `account`, `orders` and `points` are slow: run
+one once per errand, never in a loop. `markets` takes seconds. In chat they take no key. A duty
+may run reads from its own wallet (`references/duty.md`).
 
 ## `acp site variational markets`
 
@@ -35,6 +36,7 @@ Its summary and facts, as `acp site status <KEY>` shows them:
 | `Market <SYMBOL>` | with `--market`: open for trading with its smallest long and short (coins, and dollars now) and how much more each side takes now, at the market's leverage; close-only; closed right now; not a market on Variational; or could not be checked |
 | `Estimate <side> <size>` | with `--side` and `--usd`/`--size`: the open's size in coins, Variational's price, fee and liquidation for it, at the leverage and margin mode the market has now, and how much more that side takes ("Variational takes at most about $X more on this side now"; "THIS OPEN IS TOO BIG" when the open is above it). The open's card shows them; its liquidation and room only at that same leverage and mode. "not priced" says why (below the smallest order) |
 | `Account: none yet` | Butler's wallet has no Variational account: a deposit or an open starts with the `signup` card |
+| `Airdrop terms` | only when Variational asks the owner to accept its $VAR Airdrop Terms and they are not signed: the deadline, and that Butler cannot sign them yet and the owner has been told. Say it as written; never sign or open Omni |
 
 Any figure can read `unknown`: say it is unknown, never zero. "no take profit" is none;
 "take profit unknown" is not none. A liquidation's distance is from the mark when read:
@@ -55,3 +57,22 @@ far only at about 1x). Say exactly that; never call it safe or unknown.
 
 `not_done`, `unknown` or a `SITE_*` code is **not** an empty account or order list. Say you
 could not check it, and give the reason as written.
+
+## `acp site variational points`
+
+Weekly points and the $VAR airdrop terms. Slow: once per errand, no key in chat.
+
+| Fact | Means |
+| --- | --- |
+| `Points last drop` | the newest week's total, its dates, and the split between own and referral points |
+| `Points weekly` | each week's total, newest first, at most 8 weeks |
+| `Points total` | the sum over the weeks listed; `unknown` if any week could not be read |
+| `Next drop` | when the next weekly drop is; this week's points show only after it. `unknown` if not read |
+| `Airdrop terms` | `not asked yet`; `signed <time>`; `unknown (could not be read)`; or `required, not signed: accept by <deadline> or this wallet's $VAR airdrop is lost; Butler cannot sign them yet and the owner has been told` |
+| `Points summary` | extra totals Variational gives, only when it gives any |
+| `Points` | `none: this wallet has no Variational account` |
+
+Say the figures as written. `Points last drop` is the last full week, not this week's: this
+week's show after `Next drop`. Never call unread points zero. `not_done` "could not read
+Variational's points": say you could not check them. On `required, not signed`, tell the owner
+once the deadline and that Butler cannot sign for them yet. Never sign, never open Omni.

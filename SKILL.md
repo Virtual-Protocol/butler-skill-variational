@@ -2,7 +2,7 @@
 name: variational
 description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders (read live), deposit, open, close, limit, TP/SL, cancel, withdraw, each a card. Duties use their own wallet."
 version: 2.2.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
+metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
 ---
 
 ## When to use
@@ -12,6 +12,8 @@ Your owner names **Variational** (Omni, omni.variational.io) and wants to:
 - **Look** - "my Variational balance", "my positions there", "my orders": step 1, then stop.
 - **Which markets are open** - "which swaps on Variational are closed now?", "is gold
   trading?": `acp site variational markets`, then stop (`references/account.md`).
+- **Points and the airdrop** - "my Variational points", "next drop", "$VAR airdrop":
+  `acp site variational points`, then stop (`references/account.md`).
 - **Fund** - "put 20 USDC into Variational": steps 1 to 4 with `deposit`.
 - **Open** - "long ETH on Variational with $50 at 3x": steps 1 to 4.
 - **Close, reverse, re-margin** - "close half my SOL", "flip it", "set my margin to 30": steps 1, 3, 4.
@@ -21,8 +23,7 @@ Your owner names **Variational** (Omni, omni.variational.io) and wants to:
 - **More than one act** - "fund it and long ETH", "close and withdraw": `references/flows.md`.
 
 Not this skill: Hyperliquid perps (`acp trade`), Papertrade, or anything your owner did
-not say is on Variational. Every Variational act and read is `acp site variational …`;
-this skill says which action fits an ask and what Variational's answers mean.
+not say is on Variational. Every Variational act and read is `acp site variational …`.
 
 ## Before you start
 
@@ -79,8 +80,8 @@ this skill says which action fits an ask and what Variational's answers mean.
    side and size. Quote those figures only from that line; another size gets none.
 
    For resting orders, and those that filled or were cancelled in the last day:
-   `acp site variational orders`. Never give a read a key: a key seen before answers with
-   its first, stale result instead of reading again. Relay what it says in plain
+   `acp site variational orders`. Never give a read a key in chat: a repeat key returns
+   the old result. Relay what it says in plain
    words (`references/account.md`). "Butler's wallet has no Variational account yet":
    say so, and that a deposit or an open starts with a sign-up card. A read is slow:
    run it once per errand, never in a loop. `not_done` or `unknown`: say you
@@ -160,7 +161,7 @@ withdraws. Never run it yourself.
 
 ## Idempotency and retries
 
-Reads (`account`, `orders`) never take a key. Every card does: make one errand key from
+In chat, reads never take a key. Every card does: make one errand key from
 what was asked and when, such as `var:eth:long:50usd:20261027-1244` (market, side, size,
 the date and time of the ask), and add the step: `<KEY>:open`, `<KEY>:deposit`. A key is
 1-128 letters, digits and `: _ . -`. A key seen before answers with its first result, so a

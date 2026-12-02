@@ -25,7 +25,7 @@ to that wallet. The owner sees a bind card.
 
 ## What a duty may run
 
-- Reads: `account`, `orders`, `markets`.
+- Reads: `account`, `orders`, `markets`, `points`.
 - Money: `signup`, `deposit`, `open`, `tpsl`, `close`, `cancel`, `withdraw`.
 - Never `limit`, `reverse` or `margin`: they are refused.
 - A duty that is stopped or being deleted may only `close`, `cancel` and `withdraw`.
@@ -74,3 +74,15 @@ A withdrawal still landing blocks `deposit` (`SITE_WITHDRAWAL_LANDING`). Wait an
 Delete the duty. The delete cancels orders, closes positions and withdraws, by itself, with
 `scripts/venue.py`. Then it moves everything to the main wallet. Do not run the script yourself.
 If a market is closed, its close waits until the market opens.
+
+## Points and the airdrop
+
+- Call `points` at most once per UTC day, with `--idempotency-key var-pts:<UTC date>:<SERVICE_ID>`
+  (for example `var-pts:2026-12-04:svc_123`). A same-day replay returns the first answer and opens
+  no browser.
+- Variational drops points weekly. After each drop, tell the owner the new week's points once, from
+  `Points last drop`.
+- On `Airdrop terms: required, not signed ...`, do nothing more: the owner was already told. Never
+  sign, never open Omni.
+- The duty wallet is kept after the duty is deleted, and cannot be archived while it has a
+  Variational account (`409 wallet_airdrop_hold`, `references/failures.md`). Do not try.

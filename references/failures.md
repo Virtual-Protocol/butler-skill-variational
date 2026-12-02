@@ -19,3 +19,4 @@ says so. `SITE_*` codes come with their own message: relay it.
 | `VARIATIONAL_DUTY_NOT_RUNNING` | The duty is stopped or being deleted: only `close`, `cancel` and `withdraw` run. Nothing moved. |
 | `VARIATIONAL_DUTY_NOT_AUTO` | The duty is not on `autoExecute`, so it cannot sign by itself. Nothing moved. Turn it on only with the owner's yes. |
 | `VARIATIONAL_DUTY_BROWSER_RESERVE` | Few browser sessions are left today. Nothing moved. Try again tomorrow; `close`, `cancel` and `withdraw` still run. |
+| `409 wallet_airdrop_hold` (archiving a wallet) | The wallet has a Variational account, so it is kept for the $VAR airdrop. Nothing was archived and the money is untouched. Tell the owner: "This wallet has a Variational account, so Butler keeps it for the $VAR airdrop. It stays yours and can be reused." Do not retry. |

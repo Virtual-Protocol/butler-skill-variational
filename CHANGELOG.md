@@ -2,6 +2,11 @@
 
 ## 2.2.0
 
+- New read `acp site variational points`: last drop's points, weekly points, next drop and the
+  $VAR Airdrop Terms status (`references/account.md`). A duty may call it once per UTC day
+  (`references/duty.md`). Butler never signs the terms; the owner is told once.
+- A wallet with a Variational account cannot be archived (`wallet_airdrop_hold`,
+  `references/failures.md`). The account read now shows an `Airdrop terms` line when the terms are due.
 - Duties can run Variational from their own wallet, with no card per step. File the duty with
   `"wallet": "new"`, `fundUsdc` and `"autoExecute": true` (`references/duty.md`). A duty on the
   main wallet is still refused.
