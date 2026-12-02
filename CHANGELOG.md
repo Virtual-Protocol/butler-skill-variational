@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.2.0
+
+- New read `acp site variational points`: last drop's points, weekly points, next drop and the
+  $VAR Airdrop Terms status (`references/account.md`). A duty may call it once per UTC day
+  (`references/duty.md`). Butler never signs the terms; the owner is told once.
+- A wallet with a Variational account cannot be archived (`wallet_airdrop_hold`,
+  `references/failures.md`). The account read now shows an `Airdrop terms` line when the terms are due.
+- Duties can run Variational from their own wallet, with no card per step. File the duty with
+  `"wallet": "new"`, `fundUsdc` and `"autoExecute": true` (`references/duty.md`). A duty on the
+  main wallet is still refused.
+- New `scripts/venue.py`: when a duty is deleted, it cancels orders, closes positions and
+  withdraws from the duty's Variational account. It needs `python3`.
+- New failure codes in `references/failures.md`.
+- Teardown fixes in `scripts/venue.py`: the withdraw amount rounds down to cents (Omni refuses
+  more than the max), an `unknown` withdraw or an old state entry (over 20 minutes) no longer
+  blocks teardown, and precheck uses the same cash minimum as withdraw.
+- Needs the server and Butler versions that allow duty runs.
+
 ## 2.1.1
 
 - Variational opened to everyone and needs no access code any more. The skill says so

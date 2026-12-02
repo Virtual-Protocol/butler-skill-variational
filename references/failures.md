@@ -15,3 +15,8 @@ says so. `SITE_*` codes come with their own message: relay it.
 | `not_done`: "could not reach Variational from the browser" | Nothing was signed or sent. Try once more in a minute; if it fails again, say Variational can't be reached right now. |
 | `not_done`: "Variational now estimates liquidation at … much closer than … on the card" | Nothing was sent: the position would sit much nearer liquidation than the card showed. Tell your owner both figures, read step 1 again with the open's side and size, and file a new card only if they still want it. |
 | `SITE_BAD_ARGS` | Fix the command from its message (`references/commands.md`); nothing was filed. |
+| `SITE_DUTY_NOT_ALLOWED` | A duty may use Variational only from its own wallet, and never `limit`, `reverse` or `margin`. Nothing moved. File the duty with `"wallet": "new"` (`references/duty.md`). |
+| `VARIATIONAL_DUTY_NOT_RUNNING` | The duty is stopped or being deleted: only `close`, `cancel` and `withdraw` run. Nothing moved. |
+| `VARIATIONAL_DUTY_NOT_AUTO` | The duty is not on `autoExecute`, so it cannot sign by itself. Nothing moved. Turn it on only with the owner's yes. |
+| `VARIATIONAL_DUTY_BROWSER_RESERVE` | Few browser sessions are left today. Nothing moved. Try again tomorrow; `close`, `cancel` and `withdraw` still run. |
+| `409 wallet_airdrop_hold` (archiving a wallet) | The wallet has a Variational account, so it is kept for the $VAR airdrop. Nothing was archived and the money is untouched. Tell the owner: "This wallet has a Variational account, so Butler keeps it for the $VAR airdrop. It stays yours and can be reused." Do not retry. |

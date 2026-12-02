@@ -21,7 +21,7 @@ One Butler skill, published by the
   means
 - `CHANGELOG.md` - one entry per version; every change bumps `version` in SKILL.md
 
-No helper script: every step is a command the Butler sandbox already has.
+One helper script, `scripts/venue.py` (Python standard library): it empties a duty's own Variational account when the duty is deleted. Every other step is a command the Butler sandbox already has.
 
 Validate locally:
 
