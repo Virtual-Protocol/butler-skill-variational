@@ -1,5 +1,8 @@
 # Running Variational in a duty
 
+A farm on one market (open, hold, close, repeat) is the `variational-farm` template: file it, never
+write the code. This page is for any other duty.
+
 A duty trades Variational only from its own wallet. It signs by itself, with no card per step.
 A duty on the main wallet is refused (`SITE_DUTY_NOT_ALLOWED`). Read this before filing one.
 
@@ -44,6 +47,8 @@ to that wallet. The owner sees a bind card.
 
 1. One `account --market <M>` read.
 2. At most one money step.
+
+The `variational-farm` template reads only when an answer is unclear: one `open` and one `close` per round.
 
 Run ticks no more often than every 15 minutes. Each read opens a browser session, and the owner
 has a daily number of them. When few are left, `open` and `deposit` are refused

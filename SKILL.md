@@ -1,8 +1,8 @@
 ---
 name: variational
 description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders (read live), deposit, open, close, limit, TP/SL, cancel, withdraw, each a card. Duties use their own wallet."
-version: 2.2.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
+version: 2.3.0
+metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational farm","variational points"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]},"templates":["variational-farm"]}}
 ---
 
 ## When to use
@@ -153,10 +153,10 @@ this skill says which action fits an ask and what Variational's answers mean.
 
 ### Duty usage
 
-File the duty with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`; read `references/duty.md` first.
-It trades only from its own wallet. Each tick: one `account` read, then at most one money step.
-Teardown (the duty is deleted) runs `scripts/venue.py` by itself: it cancels orders, closes positions and
-withdraws. Never run it yourself.
+A farm on one market (long, short or each in turn, closed after a set time, N rounds):
+the `variational-farm` template when `recipe_search` finds it, no code. Any other duty:
+read `references/duty.md` first. Always `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`.
+Deleting the duty runs `scripts/venue.py` by itself; never run it yourself.
 
 ## Idempotency and retries
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.3.0
+
+- New duty template `variational-farm`: farm one market from the duty's own wallet. Each round
+  opens a long, a short or each in turn, holds it a set time (`HOLD_MIN`, 180 minutes by default)
+  and closes it at the market, up to `MAX_ROUNDS` (24 by default). Leverage 1 by default; size
+  90% of the deposit unless `SIZE_USD` is set. It closes on time only: no take profit or stop loss.
+- Setup is one Base to Arbitrum move from the duty's own wallet, the sign-up, one account read
+  and one deposit. Each round then costs two browser sessions, at most 8 rounds in 24 hours.
+- `SKILL.md` lists it in `metadata.butler.templates`, so installing the skill from its link
+  installs the template too (`variational-farm@2.3.0`). The Duty usage section points at it.
+- Needs a hub validator that accepts `metadata.butler.templates`.
+
 ## 2.2.0
 
 - Duties can run Variational from their own wallet, with no card per step. File the duty with

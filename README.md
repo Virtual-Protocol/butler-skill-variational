@@ -19,6 +19,8 @@ One Butler skill, published by the
 - `references/` - every command, reading the account and orders, orders that wait for a
   price, the sign-up card, errands that take more than one card, and what each `not_done`
   means
+- `templates/variational-farm/` - a duty template that farms one market: open, hold, close,
+  repeat, from the duty's own wallet
 - `CHANGELOG.md` - one entry per version; every change bumps `version` in SKILL.md
 
 One helper script, `scripts/venue.py` (Python standard library): it empties a duty's own Variational account when the duty is deleted. Every other step is a command the Butler sandbox already has.
