@@ -1,8 +1,8 @@
 ---
 name: variational
 description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders (read live), deposit, open, close, limit, TP/SL, cancel, withdraw, each a card. Duties use their own wallet."
-version: 2.2.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
+version: 2.3.0
+metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop","variational duty"],"templates":["variational-open"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
 ---
 
 ## When to use
@@ -154,10 +154,10 @@ not say is on Variational. Every Variational act and read is `acp site variation
 
 ### Duty usage
 
-File the duty with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`; read `references/duty.md` first.
-It trades only from its own wallet. Each tick: one `account` read, then at most one money step.
-Teardown (the duty is deleted) runs `scripts/venue.py` by itself: it cancels orders, closes positions and
-withdraws. Never run it yourself.
+A duty that opens one position and holds it is the `variational-open` template: file it with
+`"recipe"` set to the ref `recipe_search "variational"` returns. Never write that code: duty code
+calling `signup`, `deposit`, `open` or `tpsl` is refused at filing. Read `references/duty.md`
+first. Deleting the duty runs `scripts/venue.py` by itself: never run it yourself.
 
 ## Idempotency and retries
 
