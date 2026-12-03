@@ -52,7 +52,7 @@
       "SIZE_USD": {
         "type": "number",
         "minimum": 1,
-        "description": "Optional position size in dollars. Leave it out when the owner names only the money ($5 on ETH): that is fundUsdc"
+        "description": "Optional position size in dollars, at most about 90% of fundUsdc x LEVERAGE. Leave it out when the owner names only the money ($5 on ETH): that is fundUsdc"
       }
     }
   },
@@ -84,7 +84,7 @@
       "push": "Variational duty stopped"
     },
     "open_failed": {
-      "text": "Open refused 3 times: {why}; delete the duty to get the money back",
+      "text": "Open stopped: {why}; delete the duty to get the money back",
       "push": "Variational duty stopped"
     },
     "needs_auto": "Turn on auto-execute, then resume",

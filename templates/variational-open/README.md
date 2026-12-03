@@ -23,7 +23,8 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 - `fundUsdc` is exactly the money the owner named. "$5 on ETH" is `fundUsdc: 5` with no
   `SIZE_USD`: the position is 90% of what lands on Variational, times `LEVERAGE` (if $4.87
   lands after the move and the fee, it opens $4.38 at 1x).
-- `SIZE_USD` only when the owner names a position size ("a $20 position with $10 at 2x").
+- `SIZE_USD` only when the owner names a position size ("a $15 position with $10 at 2x"),
+  at most about 90% of `fundUsdc` × `LEVERAGE`.
 - `LEVERAGE` 1 unless the owner names one, at most 5.
 - A 5-minute timer. A quiet tick opens no browser session.
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
@@ -43,8 +44,9 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
   an hour.
 - **Deposit.** The wallet's Arbitrum USDC, rounded down to the cent, with the read's
   `Transfer fee`. Once.
-- **Open.** At the market, with the size from the read after the deposit. Then it stops and
-  says the side, size, entry and leverage.
+- **Open.** At the market, at most 90% of the balance read after the deposit × `LEVERAGE`.
+  Then it stops and says the side, size, entry and leverage. Unclear twice with no position:
+  it stops. A read that shows a balance goes to the open, with no second deposit.
 - **Already holding that market.** It counts the position as opened and opens nothing more.
 
 | Setting | Meaning |

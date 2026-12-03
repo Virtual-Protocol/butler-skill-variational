@@ -9,7 +9,12 @@
   read again, and a failure is reported only after 6 in a row. Filed as
   `variational-open@2.3.0` with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`.
 - `fundUsdc` is exactly the money the owner named. With no `SIZE_USD`, the position is
-  `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit (`references/duty.md`).
+  `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit (`references/duty.md`). `SIZE_USD` may be
+  at most that much: `cents_down((funds - fee) * 0.9 * LEVERAGE)` before money moves and
+  `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit; a bigger one stops with `too_big`.
+- An open whose result is unclear twice, with no position on the read, stops with `open_failed`.
+  A read that already shows a Variational balance goes straight to the open, with no second
+  move or deposit.
 - A duty never hand-writes `signup`, `deposit`, `open` or `tpsl`: the Butler refuses that code at
   filing and names the template. Needs the Butler version with that check.
 - Unit tests for the template (`tests/test_template_variational_open.py`) run in CI.

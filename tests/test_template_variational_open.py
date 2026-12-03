@@ -655,6 +655,65 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertEqual(keys, [k("bridge", 0), k("bridge", 0)])
         self.assertEqual(fake.dones[-1][0], "opened")
 
+    def test_19_size_usd_is_capped_by_what_the_deposit_can_carry(self):
+        clock = Clock()
+        var = Variational(clock, base=5.0, signed_up=True)
+        fake = run(var, clock, params={"SIZE_USD": 5})
+        self.assertEqual((var.bridges, calls(var, "deposit"), calls(var, "open")), ([], [], []))
+        self.assertEqual(fake.dones, [("too_big", {"size": 5, "funds": 5.0, "leverage": 1})])
+
+        clock = Clock()
+        var = Variational(clock, base=5.0, signed_up=True)
+        fake = run(var, clock, params={"SIZE_USD": 4.41})
+        self.assertEqual((len(var.bridges), len(calls(var, "deposit")), calls(var, "open")), (1, 1, []))
+        self.assertEqual(fake.dones[-1], ("too_big", {"size": 4.41, "funds": 4.37, "leverage": 1}))
+
+        clock = Clock()
+        var = Variational(clock, base=5.0, signed_up=True)
+        fake = run(var, clock, params={"SIZE_USD": 3.93})
+        self.assertEqual(calls(var, "open")[0]["args"]["usd"], "3.93")
+        self.assertEqual(fake.dones[-1][0], "opened")
+
+        clock = Clock()
+        var = open_var(clock)
+        state = open_state(phase="size", size=None)
+        fake = run(var, clock, ticks=3, params={"SIZE_USD": 4}, state=state)
+        self.assertEqual(calls(var, "open"), [])
+        self.assertEqual(len(calls(var, "account")), 1)
+        self.assertEqual(fake.dones, [("too_big", {"size": 4, "funds": 4.37, "leverage": 1})])
+
+    def test_20_an_open_unclear_twice_with_no_position_stops(self):
+        clock = Clock()
+        var = open_var(clock)
+        var.script["open"] = [{"status": "unknown", "summary": "the result is unclear"}] * 2
+        fake = run(var, clock, ticks=10, state=open_state())
+        self.assertEqual([c["key"] for c in calls(var, "open")], [k("open", 0), k("open", 1)])
+        self.assertEqual(len(calls(var, "account")), 2)
+        self.assertEqual(fake.dones, [("open_failed", {"why": "open result unclear twice"})])
+        self.assertEqual(fake.state["open_unknowns"], 2)
+        self.assertIsNone(var.position)
+
+    def test_21_a_lost_deposit_answer_with_money_on_variational_opens_without_resending(self):
+        for status in ("not_done", "failed"):
+            clock = Clock()
+            var = Variational(clock, signed_up=True)
+
+            def landed(action, args, key, status=status):
+                var.do_deposit(args)
+                var.ledger[key] = {"status": status, "summary": "deposit could not be confirmed"}
+                return var.ledger[key]
+            var.script["deposit"] = [landed]
+            fake = run(var, clock, ticks=12)
+            self.assertEqual(timeline(var), ["account", "bridge", "deposit", "account", "open"], status)
+            self.assertEqual(len(var.bridges), 1, status)
+            self.assertEqual(len(calls(var, "deposit")), 1, status)
+            self.assertEqual(calls(var, "open")[0]["args"]["usd"], "3.93", status)
+            self.assertTrue(fake.state["deposited"], status)
+            self.assertEqual(fake.dones[-1][0], "opened", status)
+            times = [c["at"] for c in var.calls] + [b["at"] for b in var.bridges]
+            self.assertEqual(len(times), len(set(times)), status)
+            self.assertClean(var, fake)
+
 
 if __name__ == "__main__":
     unittest.main()

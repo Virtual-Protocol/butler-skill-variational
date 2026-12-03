@@ -13,6 +13,7 @@ SIZE_SHARE = 0.9
 UNCLEAR_LIMIT = 6
 SETUP_TRIES = 3
 REFUSED_OPENS_LIMIT = 3
+UNCLEAR_OPENS_LIMIT = 2
 SAME_KEY_REFUSALS = 3
 CHAIN_STEPS = 3
 WAIT_LONG_S = 3600
@@ -382,6 +383,11 @@ def check_read(facts, none_yet):
     if position:
         opened(get("size"), position["price"])
         return
+    balance = fact_number(facts, "Balance", BALANCE_RE)
+    if balance is not None and balance >= MIN_USDC:
+        put(fee=match.group(1), smallest=smallest, deposited=True, phase="size")
+        size_from(facts)
+        return
     put(fee=match.group(1), smallest=smallest, phase="bridge")
     bevo.status("bridging")
 
@@ -408,18 +414,14 @@ def take_signup(pending, answer):
 def precheck(funds):
     smallest = num(get("smallest"))
     fee = num(get("fee"))
-    if SIZE_USD is not None:
-        if SIZE_USD < smallest:
-            bevo.done("too_small", size=SIZE_USD, smallest=smallest, market=MARKET)
-            return False
-        if SIZE_USD > funds * LEVERAGE:
-            bevo.done("too_big", size=SIZE_USD, funds=cents_down(funds), leverage=int(LEVERAGE))
-            return False
-    else:
-        size = cents_down((funds - fee) * SIZE_SHARE * LEVERAGE)
-        if size < smallest:
-            bevo.done("too_small", size=size, smallest=smallest, market=MARKET)
-            return False
+    most = cents_down((funds - fee) * SIZE_SHARE * LEVERAGE)
+    size = SIZE_USD if SIZE_USD is not None else most
+    if size < smallest:
+        bevo.done("too_small", size=size, smallest=smallest, market=MARKET)
+        return False
+    if size > most:
+        bevo.done("too_big", size=size, funds=cents_down(funds), leverage=int(LEVERAGE))
+        return False
     put(prechecked=True)
     return True
 
@@ -565,9 +567,13 @@ def size_from(facts):
         unclear("the Variational balance could not be read")
         return
     need = smallest if smallest is not None else num(get("smallest"))
-    size = SIZE_USD if SIZE_USD is not None else cents_down(balance * SIZE_SHARE * LEVERAGE)
+    most = cents_down(balance * SIZE_SHARE * LEVERAGE)
+    size = SIZE_USD if SIZE_USD is not None else most
     if need is None or size < need:
         bevo.done("too_small", size=size, smallest=need, market=MARKET)
+        return
+    if size > most:
+        bevo.done("too_big", size=size, funds=balance, leverage=int(LEVERAGE))
         return
     put(size=size, phase="open")
     bevo.status("opening", side=SIDE, market=MARKET)
@@ -583,7 +589,7 @@ def open_refused(why):
     n = count("refused_opens") + 1
     put(refused_opens=n, phase="open")
     if n >= REFUSED_OPENS_LIMIT:
-        bevo.done("open_failed", why=why[:120])
+        bevo.done("open_failed", why=("refused %d times: %s" % (n, why))[:120])
         return
     bevo.status("opening", side=SIDE, market=MARKET)
 
@@ -621,6 +627,11 @@ def verify_open(facts):
         return
     if position:
         opened(get("size"), position["price"])
+        return
+    n = count("open_unknowns") + 1
+    put(open_unknowns=n)
+    if n >= UNCLEAR_OPENS_LIMIT:
+        bevo.done("open_failed", why="open result unclear twice")
         return
     put(phase="open")
     bevo.status("opening", side=SIDE, market=MARKET)
