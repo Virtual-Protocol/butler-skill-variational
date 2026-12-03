@@ -122,7 +122,13 @@ function requireTradable(instr, { opening }) {
 }
 
 export async function findByCid(s, cid) {
-  const page = await s.client.get("/v1/orders", { client_order_id: cid });
+  let page;
+  try {
+    page = await s.client.get("/v1/orders", { client_order_id: cid });
+  } catch (err) {
+    if (isApiError(err, "order_not_found")) return null;
+    throw err;
+  }
   const list = Array.isArray(page?.results) ? page.results : [];
   return list.find((o) => o?.client_order_id === cid) ?? null;
 }

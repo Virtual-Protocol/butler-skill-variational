@@ -224,6 +224,15 @@ test("11. replay by client_order_id: no second POST", async () => {
   assert.equal(t.site.calls.length, 0);
 });
 
+test("11b. lookup answers 404 order_not_found (live testnet): a new order, one POST", async () => {
+  const lookup = { status: 404, body: { error_code: "order_not_found", error_message: "the account has no order with this id" } };
+  const api = openApi({ lookup });
+  const t = setup({ api });
+  const env = await run(openMain, OPEN, t.deps);
+  assert.equal(env.status, "done");
+  assert.equal(api.posts().length, 1);
+});
+
 test("12. outcome_unknown: lookup hit continues, miss is ORDER_UNKNOWN", async () => {
   const hit = openApi({ post: errors.outcomeUnknown, lookup: [ok({ results: [] }), ok({ results: [filled()] })] });
   const e1 = await run(openMain, OPEN, setup({ api: hit }).deps);
