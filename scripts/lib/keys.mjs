@@ -167,6 +167,8 @@ function notDone(message, hint, data = null) {
   return new SkillError("KEY_CREATE_NOT_DONE", message, { hint, data });
 }
 
+const APPROVAL_FINISH_MAX_MS = 86_400_000;
+
 const AGAIN_HINT = "No key was made. Ask before trying again; a new attempt needs a new --idempotency-key.";
 
 export function approvalRefusal(view, { pub, wallet, env, now }) {
@@ -213,6 +215,7 @@ async function adopt(ctx, pk, expiresAtMs) {
   };
   const key = parseApiKeyItem(item);
   let retired = null;
+  let retiredEnv = null;
   await writeDoc(
     signerMod,
     wallet,
@@ -224,6 +227,7 @@ async function adopt(ctx, pk, expiresAtMs) {
         });
       }
       retired = next.retired_key && next.retired_key.public !== doc.retired_key?.public ? next.retired_key.public : null;
+      retiredEnv = retired && (next.retired_key.env === "testnet" || next.retired_key.env === "prod") ? next.retired_key.env : key.env;
       return next;
     },
     "The key exists on Variational but is not saved yet. Run the same command again with the same key.",
@@ -236,7 +240,7 @@ async function adopt(ctx, pk, expiresAtMs) {
       const revokeKey = `${pk.siteKey.replace(/:key$/, "")}:revoke`;
       const timeoutMs = acpTimeout(d);
       if (timeoutMs > 1000) {
-        const refusal = await fileSite("apikey-revoke", { public: retired, network: key.env }, revokeKey, { runCommand: d.runCommand, timeoutMs });
+        const refusal = await fileSite("apikey-revoke", { public: retired, network: retiredEnv }, revokeKey, { runCommand: d.runCommand, timeoutMs });
         data.revoke = refusal ? { siteKey: revokeKey, filed: false, siteCode: refusal.code } : { siteKey: revokeKey, filed: true };
       } else {
         data.revoke = { siteKey: revokeKey, filed: false, siteCode: "BUDGET" };
@@ -305,6 +309,9 @@ async function resume(ctx, pk) {
   const state = await probe(pk, d);
   if (state === EXISTS) return adopt(ctx, pk, expiresAtMs);
   const summary = typeof finish.view.summary === "string" ? finish.view.summary.slice(0, 300) : null;
+  if (fstatus === "unknown" && state === ABSENT && Number.isSafeInteger(view.data.issuedAtMs) && d.now() - view.data.issuedAtMs > APPROVAL_FINISH_MAX_MS) {
+    await dropAndThrow(signerMod, wallet, pk.public, notDone("The key was never made and its approval is too old to finish.", "No key was made. Run key_create.mjs again for a new card."));
+  }
   if (fstatus === "done" || fstatus === "unknown") {
     throw new SkillError("KEY_CREATE_UNKNOWN", "Variational may or may not have made the key.", {
       hint: "Run the same command again with the same key in a minute; it checks again. Never a new key meanwhile.",
@@ -350,6 +357,11 @@ export async function keyCreateMain(argv, deps = {}) {
     if (active.usable && !args.rotate) {
       const expiry = keyExpiry(active.key.validUntil, d.now());
       return ok("done", { state: "exists", wallet, walletScope, public: active.key.public, env: active.key.env, validUntil: active.key.validUntil, daysLeft: expiry.daysLeft }, KEY);
+    }
+    if (doc.retired_key !== undefined && doc.retired_key !== null && doc.api_key !== undefined && doc.api_key !== null) {
+      throw new SkillError("KEY_RETIRED_PENDING", "An older key is still waiting to be removed.", {
+        hint: "Nothing was filed. Run key_revoke.mjs first, then key_create.mjs again.",
+      });
     }
     const env = network ?? active.env ?? DEFAULT_KEY_ENV;
     const seed = "0x" + Buffer.from(d.randomBytes(32)).toString("hex");

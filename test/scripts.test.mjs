@@ -10,6 +10,7 @@ import { statusMain, accountMain, saveKeyMain } from "../scripts/lib/read.mjs";
 import { keyCreateMain, keyRevokeMain } from "../scripts/lib/keys.mjs";
 import {
   KEY,
+  T0,
   WALLET,
   OTHER_WALLET,
   SEED,
@@ -579,6 +580,38 @@ test("key 9. --rotate: a duty files the old key's removal, the main wallet does 
   assert.equal(e2.data.retiredKey, PUBLIC);
   assert.equal(acpOf(main.site, "apikey-revoke").length, 0);
   assert.equal(e2.data.revoke, undefined);
+});
+
+test("key 8b. finish unknown, key absent: dropped only when the approval is older than 24 h", async () => {
+  const gone = () => fakeApi([{ method: "GET", path: "/v1/account", reply: errors.unknownKey }]);
+  const old = keySetup({ byKey: fullPath({ [`${KEY}:finish`]: { views: [finishView("unknown")] } }), api: gone(), clock: fakeClock(T0 + 86_400_000 + 1) });
+  const e1 = await run(keyCreateMain, KC, old.deps);
+  assert.equal(e1.error.code, "KEY_CREATE_NOT_DONE");
+  assert.equal(old.stored(), undefined);
+  const fresh = keySetup({ byKey: fullPath({ [`${KEY}:finish`]: { views: [finishView("unknown")] } }), api: gone(), clock: fakeClock(T0 + 86_400_000 - 60_000) });
+  const e2 = await run(keyCreateMain, KC, fresh.deps);
+  assert.equal(e2.error.code, "KEY_CREATE_UNKNOWN");
+  assert.equal(fresh.stored().pending_key.public, NEW_PUBLIC);
+});
+
+test("key 9b. the duty revoke uses the retired key's own network", async () => {
+  const doc = { api_key: { ...keyItem(), env: "prod" } };
+  const t = keySetup({ doc, walletScope: "duty", byKey: fullPath() });
+  const env = await run(keyCreateMain, [...KC, "--rotate", "--network", "testnet"], t.deps);
+  assert.equal(env.status, "saved");
+  assert.equal(t.stored().api_key.env, "testnet");
+  const [rev] = acpOf(t.site, "apikey-revoke");
+  assert.equal(rev.argv[rev.argv.indexOf("--network") + 1], "prod");
+});
+
+test("key 9c. --rotate with a retired key still in the vault: KEY_RETIRED_PENDING, nothing filed or written", async () => {
+  const doc = { api_key: keyItem({ seed: NEW_SEED }), retired_key: { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil } };
+  const t = keySetup({ doc });
+  const env = await run(keyCreateMain, [...KC, "--rotate"], t.deps);
+  assert.equal(env.error.code, "KEY_RETIRED_PENDING");
+  assert.equal(t.site.calls.length, 0);
+  assert.equal(t.signer.saves.length, 0);
+  assert.equal(t.stored().pending_key, undefined);
 });
 
 test("key 10. a usable key and no --rotate: nothing filed, nothing written", async () => {

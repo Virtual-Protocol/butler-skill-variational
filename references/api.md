@@ -130,8 +130,9 @@ key_create.mjs flags: `--rotate` replaces a key that still works; `--days <1-180
 | `key_running` | Still being made: run the same command again in a minute. |
 | `OWNER_DECLINED` | No key made; a new attempt needs a new errand key. |
 | `KEY_CREATE_NOT_DONE` | No key made: relay the message. |
-| `KEY_CREATE_UNKNOWN` | May exist: run the same command again later, never a new key meanwhile. |
+| `KEY_CREATE_UNKNOWN` | May exist: run the same command again later, never a new key meanwhile. A stuck half-made key: `key_revoke.mjs --public <pending public>` clears it. |
 | `KEY_CREATE_UNAVAILABLE`, `VAULT_UNAVAILABLE` | Not possible here now: use the `acp site variational` steps. |
+| `KEY_RETIRED_PENDING` | An older key still waits for removal: run key_revoke.mjs first, then key_create.mjs again. |
 | `KEY_CREATE_BUSY` | Another key is being made: run key_create.mjs again in a minute. |
 
 - `KEY_EXPIRING` (30 days or less) and `KEY_ROTATE_NEEDED` (7 or less) are warnings: trades
