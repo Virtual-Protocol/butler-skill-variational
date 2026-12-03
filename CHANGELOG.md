@@ -10,6 +10,11 @@
   `stop`); `references/api.md` holds every script, code and key rule.
 - The step-2 notes on more margin and on a deposit moved to `references/flows.md`
   (§ More margin, § Before a deposit); what they say is unchanged.
+- Butler makes its own trading key: `scripts/key_create.mjs` (the Ed25519 seed is made in
+  the container and never leaves the vault; the owning wallet approves one `apikey` card,
+  then a no-card `apikey-finish` read creates it) and `scripts/key_revoke.mjs`; status.mjs
+  adds `pending`, `retired` and `keyAction`. Needs bevo-server with
+  `VARIATIONAL_APIKEY_ACTION_ENABLED`.
 
 ## 2.1.1
 

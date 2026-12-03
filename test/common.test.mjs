@@ -17,9 +17,14 @@ import {
   idempotencyKeyFrom,
   checkSigner,
   envelopeFromError,
+  parsePendingKey,
+  withPending,
+  dropPending,
+  adoptPending,
+  clearRetired,
   DAY_MS,
 } from "../scripts/lib/common.mjs";
-import { keyItem, SEED, OTHER_SEED, T0 } from "./fixtures.mjs";
+import { keyItem, pendingItem, SEED, OTHER_SEED, NEW_SEED, NEW_PUBLIC, PUBLIC, DIGEST, EXPIRES_MS, T0 } from "./fixtures.mjs";
 
 const codeOf = (fn) => {
   try {
@@ -139,4 +144,56 @@ test("envelopeFromError maps signer and vault errors", () => {
   const s = Object.assign(new Error("y"), { code: "approval_rejected" });
   assert.equal(envelopeFromError(s).error.code, "OWNER_DECLINED");
   assert.equal(envelopeFromError(new Error("z")).error.code, "UNEXPECTED");
+});
+
+test("parsePendingKey", () => {
+  const pk = parsePendingKey(pendingItem());
+  assert.equal(pk.public, NEW_PUBLIC);
+  assert.equal(pk.stage, "filed");
+  assert.equal(pk.digest, null);
+  assert.equal(JSON.stringify(pk).includes(NEW_SEED.slice(2)), false);
+  assert.equal(typeof pk.signDigest, "function");
+  const signed = parsePendingKey(pendingItem({ stage: "signed" }));
+  assert.equal(signed.digest, DIGEST);
+  assert.equal(signed.expiresAtMs, EXPIRES_MS);
+  for (const bad of [
+    null,
+    [],
+    { ...pendingItem(), public: PUBLIC },
+    { ...pendingItem(), secret: "0x12" },
+    { ...pendingItem(), env: "mainnet" },
+    { ...pendingItem(), days: 181 },
+    { ...pendingItem(), days: "180" },
+    { ...pendingItem(), siteKey: "bad key" },
+    { ...pendingItem(), stage: "done" },
+    { ...pendingItem({ stage: "signed" }), digest: undefined },
+    { ...pendingItem({ stage: "signed" }), expiresAtMs: "1" },
+  ]) {
+    assert.equal(codeOf(() => parsePendingKey(bad)), "VAULT_ITEM_UNREADABLE");
+  }
+});
+
+test("pending, adopt and clear transforms", () => {
+  const other = { agent_key: { address: "x" } };
+  const p = pendingItem();
+  const withP = withPending({ ...other, api_key: keyItem() }, p);
+  assert.deepEqual(withP.pending_key, p);
+  assert.deepEqual(withP.agent_key, other.agent_key);
+  assert.equal(dropPending(withP, PUBLIC), null);
+  assert.equal("pending_key" in dropPending(withP, NEW_PUBLIC), false);
+  const fresh = keyItem({ seed: NEW_SEED });
+  assert.equal(adoptPending(withP, PUBLIC, fresh), null);
+  const adopted = adoptPending(withP, NEW_PUBLIC, fresh);
+  assert.equal("pending_key" in adopted, false);
+  assert.equal(adopted.api_key.public, NEW_PUBLIC);
+  assert.deepEqual(adopted.retired_key, { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil });
+  assert.deepEqual(adopted.agent_key, other.agent_key);
+  assert.equal(JSON.stringify(adopted.retired_key).includes(SEED.slice(2)), false);
+  const first = adoptPending(withPending(other, p), NEW_PUBLIC, fresh);
+  assert.equal("retired_key" in first, false);
+  assert.equal(clearRetired(adopted, NEW_PUBLIC), null);
+  const cleared = clearRetired(adopted, PUBLIC);
+  assert.equal("retired_key" in cleared, false);
+  assert.equal(cleared.api_key.public, NEW_PUBLIC);
+  assert.equal("pending_key" in clearRetired(withPending(other, p), NEW_PUBLIC), false);
 });

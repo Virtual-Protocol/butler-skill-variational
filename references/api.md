@@ -30,6 +30,8 @@ node "$S/limit.mjs" --market <SYMBOL> --side <SIDE> --price <PRICE> --usd <USD> 
 node "$S/tpsl.mjs" --market <SYMBOL> --tp <PRICE> --sl <PRICE> --idempotency-key <KEY>:tpsl
 node "$S/cancel.mjs" --market <SYMBOL> --idempotency-key <KEY>:cancel
 node "$S/leverage.mjs" --market <SYMBOL> --leverage <N> --idempotency-key <KEY>:lev
+node "$S/key_create.mjs" --idempotency-key <KEY>
+node "$S/key_revoke.mjs" --idempotency-key <KEY>
 ```
 
 - scripts/status.mjs: the path, the key's expiry, and whether the account is ready.
@@ -52,6 +54,7 @@ node "$S/leverage.mjs" --market <SYMBOL> --leverage <N> --idempotency-key <KEY>:
 - scripts/cancel.mjs: one of `--market` (all orders there), `--all`, `--order <ID>` or
   `--client-order-id <ID>`.
 - scripts/leverage.mjs: only the leverage step below, on its own.
+- scripts/key_create.mjs and scripts/key_revoke.mjs: Butler's own trading key (§ The key).
 
 `<SYMBOL>` is what the owner named (`BTC`, `ETH`). A market the scripts do not handle
 answers `API_MARKET_UNSUPPORTED`: use the `acp site variational` card for it.
@@ -86,7 +89,7 @@ needs none) and waits for it. The card carries the key's network; a server on an
 | `submitted` | Sent, not filled yet: run orders.mjs in a minute. |
 | `account_pending` | Variational is still setting the account up. |
 | `no_account`, `NO_ACCOUNT` | No Variational account for this key: file nothing. |
-| `NO_KEY`, `KEY_EXPIRED`, `KEY_INVALID` | Use the `acp site variational` steps; the key needs replacing. |
+| `NO_KEY`, `KEY_EXPIRED`, `KEY_INVALID` | Use the `acp site variational` steps, or offer key_create.mjs (§ The key). |
 | `KEY_SCOPE_READ` | The key only reads: use the card for this act. |
 | `KEY_EXPIRING`, `KEY_ROTATE_NEEDED` (warnings) | Tell the owner the key ends in `daysLeft` days. |
 | `MARKET_CLOSED`, `MARKET_CLOSE_ONLY`, `MARKET_UNKNOWN` | Say so; file nothing. |
@@ -101,10 +104,42 @@ needs none) and waits for it. The card carries the key's network; a server on an
 
 ## The key
 
-- A key lasts about 180 days. `KEY_EXPIRING` (30 days or less) and `KEY_ROTATE_NEEDED`
-  (7 or less) are warnings: trades still run. Say it once per errand.
-- Rotation is not automatic yet: an expired key stops the API path, and the owner needs a
-  new one made outside the chat.
+Butler makes its own key. The private half is made in the container, stays in Butler's
+vault and is never shown, sent or asked for. The wallet that owns the Variational account
+approves it: one card in chat, none in an own-wallet duty. It can read and trade, never
+withdraw, and lasts up to 180 days.
+
+`data.keyAction` of status.mjs says what to do:
+
+| keyAction | Do |
+|---|---|
+| `create` | Offer it; on yes, `key_create.mjs --idempotency-key <KEY>`. |
+| `rotate` | The key ends soon, ended or was refused: offer `key_create.mjs --rotate`. |
+| `resume` | A key is half made: run key_create.mjs again (any errand key; it picks that one up). |
+| `revoke_retired` | Duty: run key_revoke.mjs. Chat: only when the owner asks. |
+| `null` | Nothing to do. |
+
+key_create.mjs flags: `--rotate` replaces a key that still works; `--days <1-180>` (default
+180); `--network testnet|prod` (default: the old key's network, else `testnet`).
+
+| Status or code | Say |
+|---|---|
+| `saved` | The key is saved; trades now use it. `data.retiredKey` is the old one. |
+| `done` with `data.state` `exists` | A working key is already saved; nothing filed. |
+| `pending_owner_approval` | Ask the owner to approve the key card, then run the same command again. |
+| `key_running` | Still being made: run the same command again in a minute. |
+| `OWNER_DECLINED` | No key made; a new attempt needs a new errand key. |
+| `KEY_CREATE_NOT_DONE` | No key made: relay the message. |
+| `KEY_CREATE_UNKNOWN` | May exist: run the same command again later, never a new key meanwhile. |
+| `KEY_CREATE_UNAVAILABLE`, `VAULT_UNAVAILABLE` | Not possible here now: use the `acp site variational` steps. |
+| `KEY_CREATE_BUSY` | Another key is being made: run key_create.mjs again in a minute. |
+
+- `KEY_EXPIRING` (30 days or less) and `KEY_ROTATE_NEEDED` (7 or less) are warnings: trades
+  still run. Say it once per errand and offer `--rotate`.
+- After a rotation the old key still works until it ends. A duty removes it at once; in
+  chat key_revoke.mjs removes it only when the owner asks (one card). It removes only a
+  retired or half-made key, never the one in use (`KEY_IS_ACTIVE`). `KEY_REVOKE_NOT_DONE`,
+  `KEY_REVOKE_UNKNOWN`, `KEY_REVOKE_UNAVAILABLE`: relay it; the old key ends by itself.
 - A `testnet` key trades test money. Deposit, withdraw, margin and sign-up stay
   `acp site variational` cards, and never for a `testnet` key.
 

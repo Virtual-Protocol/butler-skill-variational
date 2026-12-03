@@ -7,7 +7,7 @@ export const ACP_TIMEOUT_RESERVE_MS = 30_000;
 export const LEDGER_POLL_MS = 3000;
 export const LEDGER_STOP_LEFT_MS = 35_000;
 
-const WAITING = new Set(["queued", "pending_approval", "running"]);
+export const WAITING = new Set(["queued", "pending_approval", "running"]);
 
 export function runCommand(argv, { timeoutMs = 25_000, env = {} } = {}) {
   return new Promise((resolve) => {
@@ -77,20 +77,34 @@ function unavailable(message, data = null) {
   });
 }
 
-export async function readSiteRequest(key, { runCommand: run = runCommand } = {}) {
+export async function readSiteRequest(key, { runCommand: run = runCommand, code = "LEVERAGE_UNKNOWN", unavailableCode = "LEVERAGE_UNAVAILABLE" } = {}) {
   const res = await run(["bevo-read", "get", `/exec-requests/${key}`, "--param", "route=site"], { timeoutMs: 20_000 });
-  if (res.code === "ENOENT") throw unavailable("bevo-read is not available here.");
+  if (res.code === "ENOENT") {
+    if (unavailableCode === "LEVERAGE_UNAVAILABLE") throw unavailable("bevo-read is not available here.");
+    throw new SkillError(unavailableCode, "bevo-read is not available here.", {
+      hint: "Use the `acp site variational` steps; never ask for a key or accept one pasted.",
+      data: { siteKey: key },
+    });
+  }
   const obj = lastJsonObject(res.stdout) ?? lastJsonObject(res.stderr);
   if (obj && obj.code === "not_found") return null;
   if (obj && typeof obj.status === "string") return obj;
-  throw new SkillError("LEVERAGE_UNKNOWN", "The leverage card's state could not be read.", {
-    hint: `Nothing was ordered. Check it with \`acp site status ${key}\`, then run the same command again with the same key.`,
+  if (code === "LEVERAGE_UNKNOWN") {
+    throw new SkillError(code, "The leverage card's state could not be read.", {
+      hint: `Nothing was ordered. Check it with \`acp site status ${key}\`, then run the same command again with the same key.`,
+      data: { siteKey: key },
+    });
+  }
+  throw new SkillError(code, "The card's state could not be read.", {
+    hint: `Check it with \`acp site status ${key}\`, then run the same command again.`,
     data: { siteKey: key },
   });
 }
 
-export async function fileSiteLeverage({ asset, leverage, key, network }, { runCommand: run = runCommand, timeoutMs = ACP_TIMEOUT_CAP_MS } = {}) {
-  const argv = ["acp", "site", "variational", "leverage", "--market", asset, "--leverage", String(leverage), "--network", network, "--idempotency-key", key, "--json"];
+export async function fileSite(action, args, key, { runCommand: run = runCommand, timeoutMs = ACP_TIMEOUT_CAP_MS } = {}) {
+  const argv = ["acp", "site", "variational", action];
+  for (const [name, value] of Object.entries(args)) argv.push(`--${name}`, String(value));
+  argv.push("--idempotency-key", key, "--json");
   const res = await run(argv, { timeoutMs, env: { BUTLER_SITE_WAIT_MS: SITE_WAIT_ENV_MS } });
   if (res.code === "ENOENT") return { code: "ENOENT", message: "acp is not available here." };
   const obj = lastJsonObject(res.stdout) ?? lastJsonObject(res.stderr);
@@ -101,6 +115,44 @@ export async function fileSiteLeverage({ asset, leverage, key, network }, { runC
     return { code: obj.code, message: String(obj.error ?? obj.message ?? obj.code).slice(0, 300) };
   }
   return null;
+}
+
+export function fileSiteLeverage({ asset, leverage, key, network }, deps = {}) {
+  return fileSite("leverage", { market: asset, leverage, network }, key, deps);
+}
+
+export function keyRefusalError(refusal, key, verb = "create") {
+  const data = { siteCode: refusal.code, siteKey: key };
+  const prefix = verb === "revoke" ? "KEY_REVOKE" : "KEY_CREATE";
+  const unavailableHint =
+    verb === "revoke"
+      ? "Nothing changed. The server cannot remove Variational keys from here now; the old key ends by itself."
+      : "Nothing was made. The server cannot make Variational keys from here now: use the `acp site variational` steps; never ask for a key or accept one pasted.";
+  switch (refusal.code) {
+    case "ENOENT":
+    case "SITE_NOT_ENABLED":
+    case "SITE_ACTION_NOT_ENABLED":
+    case "SITE_SIGNER_NOT_READY":
+    case "VARIATIONAL_DUTY_NOT_RUNNING":
+    case "VARIATIONAL_DUTY_NOT_AUTO":
+    case "VARIATIONAL_DUTY_BROWSER_RESERVE":
+      return new SkillError(`${prefix}_UNAVAILABLE`, refusal.message, { hint: unavailableHint, data });
+    case "SITE_BAD_ARGS":
+      if (/not set up/i.test(refusal.message)) return new SkillError(`${prefix}_UNAVAILABLE`, refusal.message, { hint: unavailableHint, data });
+      if (/network/i.test(refusal.message)) {
+        return new SkillError("ENV_MISMATCH", refusal.message, {
+          hint: "Nothing changed. Tell the owner the server and the key point at different Variational networks.",
+          data,
+        });
+      }
+      return new SkillError(`${prefix}_NOT_DONE`, refusal.message, { hint: "Nothing changed. Relay the message.", data });
+    case "SITE_DUTY_NOT_ALLOWED":
+      return new SkillError(`${prefix}_UNAVAILABLE`, refusal.message, { hint: unavailableHint, data });
+    case "IDEMPOTENCY_KEY_REUSED":
+      return new SkillError("KEY_REUSED", refusal.message, { hint: "That key was used for another ask. Use a new errand key.", data });
+    default:
+      return new SkillError(`${prefix}_NOT_DONE`, refusal.message, { hint: "Nothing changed. Relay the message.", data });
+  }
 }
 
 export function refusalError(refusal, key) {

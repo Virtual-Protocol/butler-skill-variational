@@ -133,7 +133,7 @@ export function fakeClock(start = T0) {
   return { now: () => t, sleep: async (ms) => { t += ms; }, startedAt: start, advance: (ms) => { t += ms; } };
 }
 
-export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false } = {}) {
+export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false, walletScope = "main" } = {}) {
   const store = new Map();
   const name = `variational.${wallet.toLowerCase()}`;
   if (raw !== undefined) store.set(name, raw);
@@ -145,17 +145,23 @@ export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined,
     store,
     saves,
     name,
-    mainSigner: async () => ({ address: wallet, walletScope: "main" }),
+    mainSigner: async () => ({ address: wallet, walletScope }),
     venueCredentialName: (label, w) => `${label}.${String(w).toLowerCase()}`,
     getSecret: async (n) => (store.has(n) ? { status: "ok", value: store.get(n), etag: "e1" } : { status: pending ? "pending" : "not_found" }),
     updateSecret: async (n, fn, opts) => {
       const prev = store.has(n) ? store.get(n) : null;
       const next = await fn(prev);
+      if (next === null) {
+        store.delete(n);
+        saves.push({ name: n, opts, deleted: true });
+        return { status: "deleted" };
+      }
       if (typeof next === "string") {
         store.set(n, next);
         saves.push({ name: n, opts });
+        return { status: "saved" };
       }
-      return { status: "saved" };
+      return { status: "unchanged" };
     },
   };
 }
@@ -204,12 +210,31 @@ export function fakeApi(routes = []) {
 
 export const ok = (body) => ({ status: 200, body });
 
-export function fakeSite({ views = [], filedBefore = false, acp = { status: "pending_approval", requestKey: `${KEY}:lev` } } = {}) {
+export function fakeSite({ views = [], filedBefore = false, acp = { status: "pending_approval", requestKey: `${KEY}:lev` }, byKey = null } = {}) {
   const calls = [];
   let filed = filedBefore;
   let i = 0;
+  const rows = new Map(Object.entries(byKey ?? {}).map(([k, v]) => [k, { views: v.views ?? [], filed: v.filed === true, acp: v.acp ?? null, i: 0 }]));
+  const rowOf = (k) => {
+    if (!rows.has(k)) rows.set(k, { views: [], filed: false, acp: null, i: 0 });
+    return rows.get(k);
+  };
   const run = async (argv, opts) => {
     calls.push({ argv, opts });
+    if (byKey && argv[0] === "acp") {
+      const k = argv[argv.indexOf("--idempotency-key") + 1];
+      const row = rowOf(k);
+      const reply = row.acp ?? { status: "pending_approval", requestKey: k };
+      if (reply.status !== "refused") row.filed = true;
+      return { code: reply.status === "refused" ? 1 : 0, stdout: JSON.stringify(reply), stderr: "" };
+    }
+    if (byKey && argv[0] === "bevo-read") {
+      const row = rowOf(argv[2].replace(/^\/exec-requests\//, ""));
+      if (!row.filed || row.views.length === 0) return { code: 1, stdout: JSON.stringify({ error: "Not found", code: "not_found" }), stderr: "" };
+      const v = row.views[Math.min(row.i, row.views.length - 1)];
+      row.i += 1;
+      return { code: 0, stdout: JSON.stringify(v, null, 2), stderr: "" };
+    }
     if (argv[0] === "acp") {
       filed = true;
       return { code: acp.status === "refused" ? 1 : 0, stdout: JSON.stringify(acp), stderr: "" };
@@ -225,8 +250,9 @@ export function fakeSite({ views = [], filedBefore = false, acp = { status: "pen
   return { run, calls, acpCalls: () => calls.filter((c) => c.argv[0] === "acp") };
 }
 
-export function depsFor({ signer, api, site = fakeSite(), clock = fakeClock(), stdin } = {}) {
+export function depsFor({ signer, api, site = fakeSite(), clock = fakeClock(), stdin, randomBytes } = {}) {
   return {
+    randomBytes,
     env: {},
     fetch: api.fetch,
     now: clock.now,
@@ -235,5 +261,62 @@ export function depsFor({ signer, api, site = fakeSite(), clock = fakeClock(), s
     runCommand: site.run,
     loadSigner: async () => signer,
     stdin,
+  };
+}
+
+export const NEW_SEED = "0x" + "44".repeat(32);
+export const NEW_PUBLIC = publicKeyOfSeed(NEW_SEED).pub;
+export const DIGEST = "0x02916bc5a4c872598ebd1d0b607fddc0931b5137ee2cb0a5bc79bbd3ee09363a";
+export const EXPIRES_MS = T0 + 180 * DAY_MS - 3_600_000;
+export const newSeedBytes = () => Buffer.from(NEW_SEED.slice(2), "hex");
+
+export function pendingItem({ seed = NEW_SEED, stage = "filed", key = KEY, env = "testnet", ...over } = {}) {
+  const p = {
+    public: publicKeyOfSeed(seed).pub,
+    secret: seed,
+    env,
+    days: 180,
+    siteKey: `${key}:key`,
+    finishKey: `${key}:finish`,
+    createdAt: new Date(T0).toISOString(),
+    stage,
+  };
+  if (stage === "signed") {
+    p.digest = DIGEST;
+    p.expiresAtMs = EXPIRES_MS;
+  }
+  return { ...p, ...over };
+}
+
+export function approvalView(dataOver = {}, over = {}) {
+  return {
+    status: "done",
+    summary: "Butler's Variational key is approved",
+    facts: { Key: `${NEW_PUBLIC.slice(0, 6)}…${NEW_PUBLIC.slice(-4)}`, Network: "testnet", "Valid until": new Date(EXPIRES_MS).toISOString().slice(0, 10) },
+    data: {
+      op: "apikey",
+      public: NEW_PUBLIC,
+      name: `butler-${NEW_PUBLIC.slice(2, 10)}`,
+      scopes: ["read", "trade"],
+      issuedAtMs: T0,
+      expiresAtMs: EXPIRES_MS,
+      digest: DIGEST,
+      env: "testnet",
+      wallet: WALLET,
+      limits: { maxActiveKeys: 3, activeKeys: 1, canCreateKeys: true },
+      approval: { request: { public_key: NEW_PUBLIC }, ownerSignature: "0x" + "ab".repeat(65) },
+      ...dataOver,
+    },
+    ...over,
+  };
+}
+
+export const finishView = (status = "done") => ({ status, summary: `key ${status}`, facts: { Network: "testnet" } });
+
+export function revokeView(dataOver = {}, status = "done") {
+  return {
+    status,
+    summary: `revoke ${status}`,
+    data: { op: "apikey-revoke", public: PUBLIC, revoked: false, alreadyGone: true, env: "testnet", wallet: WALLET, limits: { maxActiveKeys: 3, activeKeys: 1, canCreateKeys: true }, ...dataOver },
   };
 }

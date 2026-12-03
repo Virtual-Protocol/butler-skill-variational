@@ -62,8 +62,8 @@ this skill says which action fits an ask and what Variational's answers mean.
    `node "${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts/status.mjs"` (`scripts/status.mjs`).
    `data.path` `api`: reads, open, close, reverse, limit, TP/SL and cancel run as scripts
    (`references/api.md`); "Never file an open" still holds for them. Deposit, withdraw, margin and
-   sign-up stay `acp site` (never for a `testnet` key: that is test money). `site`, or the script
-   missing or failing: steps 1-4. `stop`: say what it says, file nothing. Never ask for a key or take one pasted.
+   sign-up stay `acp site` (never for a `testnet` key: test money). `site`, or the script
+   missing or failing: steps 1-4. `stop`: say what it says, file nothing. Keys: api.md § The key; never take one pasted.
 
 1. [FIXED] Read the account, before any act and whenever asked:
 

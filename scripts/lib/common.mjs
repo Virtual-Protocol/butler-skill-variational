@@ -10,9 +10,12 @@ export const VAULT_LABEL = "variational";
 export const KEY_EXPIRING_DAYS = 30;
 export const KEY_ROTATE_DAYS = 7;
 export const MAX_LEVERAGE = 5;
+export const DEFAULT_KEY_ENV = "testnet";
+export const KEY_DAYS_MAX = 180;
 
 const PKCS8_ED25519_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
 const HEX32_RE = /^0x[0-9a-fA-F]{64}$/;
+const DIGEST_RE = /^0x[0-9a-f]{64}$/i;
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9:_.-]{0,119}$/;
 
 export function budgetLeftMs(now = Date.now(), startedAt = SCRIPT_STARTED_AT) {
@@ -258,7 +261,6 @@ export function parseApiKeyItem(item) {
     throw keyInvalid("The saved trading key's private seed is unusable.");
   }
   if (derived.pub !== pub.toLowerCase()) throw keyInvalid("The saved trading key's public and private halves do not match.");
-  const priv = derived.priv;
   const fields = {
     public: pub.toLowerCase(),
     env: obj.env,
@@ -267,10 +269,20 @@ export function parseApiKeyItem(item) {
     createdAt: typeof obj.createdAt === "string" ? obj.createdAt : null,
     validUntil: new Date(until).toISOString(),
   };
+  return keyHandle(fields, derived.priv);
+}
+
+function keyHandle(fields, priv) {
   return Object.freeze({
     ...fields,
     sign(text) {
       return "0x" + edSign(null, Buffer.from(String(text), "utf8"), priv).toString("hex");
+    },
+    signDigest(digest) {
+      if (typeof digest !== "string" || !DIGEST_RE.test(digest)) {
+        throw new SkillError("DIGEST_INVALID", "Only a 32-byte hex digest is signed.", { hint: "Nothing was signed." });
+      }
+      return "0x" + edSign(null, Buffer.from(digest.slice(2), "hex"), priv).toString("hex");
     },
     toJSON() {
       return { ...fields };
@@ -278,7 +290,86 @@ export function parseApiKeyItem(item) {
   });
 }
 
-export async function readApiKey(signerMod, wallet) {
+export function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function pendingUnreadable() {
+  return new SkillError("VAULT_ITEM_UNREADABLE", "The key being made for Variational is not readable in the vault.", {
+    hint: "Nothing was filed. Tell the owner the vault item needs repair; never ask for a key or accept one pasted.",
+  });
+}
+
+export function parsePendingKey(item) {
+  if (!isPlainObject(item)) throw pendingUnreadable();
+  const pub = typeof item.public === "string" ? item.public.toLowerCase() : "";
+  const secret = typeof item.secret === "string" ? item.secret : "";
+  if (!HEX32_RE.test(pub) || !HEX32_RE.test(secret)) throw pendingUnreadable();
+  if (item.env !== "testnet" && item.env !== "prod") throw pendingUnreadable();
+  if (!Number.isInteger(item.days) || item.days < 1 || item.days > KEY_DAYS_MAX) throw pendingUnreadable();
+  for (const k of ["siteKey", "finishKey"]) {
+    if (typeof item[k] !== "string" || !/^[A-Za-z0-9][A-Za-z0-9:_.-]{0,127}$/.test(item[k])) throw pendingUnreadable();
+  }
+  if (item.stage !== "filed" && item.stage !== "signed") throw pendingUnreadable();
+  const fields = {
+    public: pub,
+    env: item.env,
+    days: item.days,
+    siteKey: item.siteKey,
+    finishKey: item.finishKey,
+    createdAt: typeof item.createdAt === "string" ? item.createdAt : null,
+    stage: item.stage,
+    digest: null,
+    expiresAtMs: null,
+  };
+  if (item.stage === "signed") {
+    if (typeof item.digest !== "string" || !DIGEST_RE.test(item.digest)) throw pendingUnreadable();
+    if (!Number.isSafeInteger(item.expiresAtMs)) throw pendingUnreadable();
+    fields.digest = item.digest.toLowerCase();
+    fields.expiresAtMs = item.expiresAtMs;
+  }
+  let derived;
+  try {
+    derived = publicKeyOfSeed(secret);
+  } catch {
+    throw pendingUnreadable();
+  }
+  if (derived.pub !== pub) throw pendingUnreadable();
+  return keyHandle(fields, derived.priv);
+}
+
+export function withPending(doc, pending) {
+  return { ...doc, pending_key: pending };
+}
+
+export function dropPending(doc, pub) {
+  if (!isPlainObject(doc?.pending_key) || String(doc.pending_key.public ?? "").toLowerCase() !== pub) return null;
+  const { pending_key: _drop, ...rest } = doc;
+  return rest;
+}
+
+export function adoptPending(doc, pub, apiKeyItem) {
+  if (!isPlainObject(doc?.pending_key) || String(doc.pending_key.public ?? "").toLowerCase() !== pub) return null;
+  const { pending_key: _drop, ...rest } = doc;
+  const old = rest.api_key;
+  const oldPub = isPlainObject(old) && typeof old.public === "string" ? old.public.toLowerCase() : "";
+  const next = { ...rest, api_key: apiKeyItem };
+  if (HEX32_RE.test(oldPub) && oldPub !== pub) {
+    next.retired_key = { public: oldPub, env: old.env ?? null, validUntil: old.validUntil ?? null };
+  }
+  return next;
+}
+
+export function clearRetired(doc, pub) {
+  const match = (v) => isPlainObject(v) && String(v.public ?? "").toLowerCase() === pub;
+  if (!match(doc?.retired_key) && !match(doc?.pending_key)) return null;
+  const next = { ...doc };
+  if (match(next.retired_key)) delete next.retired_key;
+  if (match(next.pending_key)) delete next.pending_key;
+  return next;
+}
+
+export async function readVaultDoc(signerMod, wallet) {
   let got;
   try {
     got = await signerMod.getSecret(vaultName(signerMod, wallet));
@@ -294,16 +385,25 @@ export async function readApiKey(signerMod, wallet) {
   }
   if (got?.status === "pending") return { state: "none", vaultState: "pending" };
   if (got?.status !== "ok") return { state: "none", vaultState: "not_found" };
-  let value;
   try {
-    value = JSON.parse(got.value);
+    return { state: "ok", value: JSON.parse(got.value) };
   } catch {
-    throw keyInvalid("The vault item for Variational is not readable.");
+    return { state: "unreadable" };
   }
+}
+
+export function apiKeyFromDoc(read) {
+  if (read.state === "none") return read;
+  if (read.state === "unreadable") throw keyInvalid("The vault item for Variational is not readable.");
+  const value = read.value;
   if (!value || typeof value !== "object" || value.api_key === undefined || value.api_key === null) {
     return { state: "none", vaultState: "not_found" };
   }
   return { state: "ok", key: parseApiKeyItem(value.api_key) };
+}
+
+export async function readApiKey(signerMod, wallet) {
+  return apiKeyFromDoc(await readVaultDoc(signerMod, wallet));
 }
 
 export function keyExpiry(validUntilIso, nowMs = Date.now()) {
@@ -326,7 +426,7 @@ export function keyWarnings(expiry) {
 export function noKeyError(vaultState = null) {
   return new SkillError("NO_KEY", "There is no Variational trading key for this wallet.", {
     status: "needs_key",
-    hint: "no trading key for this wallet: use the `acp site variational` steps; never ask for a key or accept one pasted",
+    hint: "no trading key for this wallet: use the `acp site variational` steps or offer key_create.mjs; never ask for a key or accept one pasted",
     data: { vaultState },
   });
 }
@@ -338,7 +438,7 @@ export function requireUsableKey(read, { needTrade = false, now = Date.now() } =
   if (expiry.state === "expired") {
     throw new SkillError("KEY_EXPIRED", "The Variational trading key has expired.", {
       status: "needs_key",
-      hint: "Nothing was sent. Use the `acp site variational` steps and tell the owner the key needs replacing; never ask for a key or accept one pasted.",
+      hint: "Nothing was sent. Offer to run key_create.mjs --rotate (one owner card), or use the `acp site variational` steps; never ask for a key or accept one pasted.",
       data: { validUntil: key.validUntil },
     });
   }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   SkillError,
   okEnvelope,
@@ -9,6 +10,9 @@ import {
   loadSigner,
   resolveWallet,
   readApiKey,
+  readVaultDoc,
+  apiKeyFromDoc,
+  isPlainObject,
   requireUsableKey,
   keyExpiry,
   keyWarnings,
@@ -38,6 +42,7 @@ export function withDeps(deps = {}) {
     runCommand: deps.runCommand ?? runCommand,
     stdin: deps.stdin ?? null,
     loadSigner: deps.loadSigner ?? loadSigner,
+    randomBytes: deps.randomBytes ?? randomBytes,
     budgetLeftMs: deps.budgetLeftMs ?? (() => budgetLeftMs(now(), startedAt)),
   };
 }
@@ -121,32 +126,53 @@ function resultsOf(page) {
   return Array.isArray(page?.results) ? page.results : [];
 }
 
+function pendingView(p) {
+  if (p === undefined || p === null) return null;
+  const pub = isPlainObject(p) && typeof p.public === "string" && /^0x[0-9a-fA-F]{64}$/.test(p.public) ? p.public.toLowerCase() : null;
+  const stage = isPlainObject(p) && (p.stage === "filed" || p.stage === "signed") ? p.stage : "unreadable";
+  return { public: pub, stage };
+}
+
+function retiredView(r) {
+  if (!isPlainObject(r) || typeof r.public !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(r.public)) return null;
+  return { public: r.public.toLowerCase(), validUntil: typeof r.validUntil === "string" ? r.validUntil : null };
+}
+
 export async function statusMain(argv, deps = {}) {
   parseArgs(argv, {});
   const d = withDeps(deps);
   const signerMod = await d.loadSigner(d.env);
   return guard(async () => {
     const { address, walletScope } = await resolveWallet(signerMod, { deadline: d.now() + d.budgetLeftMs() });
-    const data = { wallet: address, walletScope, vaultState: null, key: null, api: null, path: "site", warnings: [] };
+    const data = { wallet: address, walletScope, vaultState: null, key: null, api: null, path: "site", pending: null, retired: null, keyAction: null, warnings: [] };
+    const vd = await readVaultDoc(signerMod, address);
+    const doc = vd.state === "ok" && isPlainObject(vd.value) ? vd.value : null;
+    data.pending = pendingView(doc?.pending_key);
+    data.retired = retiredView(doc?.retired_key);
+    const resume = doc !== null && doc.pending_key !== undefined && doc.pending_key !== null;
+    const action = (fallback) => (resume ? "resume" : fallback);
     let read;
     try {
-      read = await readApiKey(signerMod, address);
+      read = apiKeyFromDoc(vd);
     } catch (err) {
       if (!(err instanceof SkillError) || err.code !== "KEY_INVALID") throw err;
       data.vaultState = "ok";
       data.path = "stop";
       data.reason = err.message;
+      data.keyAction = action("rotate");
       data.warnings.push({ code: "KEY_INVALID" });
       return okEnvelope("done", data);
     }
     if (read.state !== "ok") {
       data.vaultState = read.vaultState;
+      data.keyAction = read.vaultState === "not_found" ? action("create") : null;
       return okEnvelope("done", data);
     }
     data.vaultState = "ok";
     const key = read.key;
     const expiry = keyExpiry(key.validUntil, d.now());
     data.key = { public: key.public, env: key.env, scope: key.scope, validUntil: key.validUntil, daysLeft: expiry.daysLeft, state: expiry.state };
+    data.keyAction = action(expiry.state === "expired" || expiry.state === "rotate" ? "rotate" : data.retired ? "revoke_retired" : null);
     if (expiry.state === "expired") {
       data.path = "stop";
       data.reason = "The Variational trading key has expired.";
@@ -177,6 +203,7 @@ export async function statusMain(argv, deps = {}) {
     } else if (account === "key_rejected") {
       data.path = "stop";
       data.reason = "Variational refused the saved trading key.";
+      data.keyAction = action("rotate");
     } else {
       data.path = "api";
     }

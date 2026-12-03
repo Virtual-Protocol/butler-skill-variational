@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import crypto from "node:crypto";
 import { envelopeFromError, clientOrderId } from "../scripts/lib/common.mjs";
 import { openMain, closeMain, limitMain, tpslMain, cancelMain, leverageMain, reverseMain } from "../scripts/lib/trade.mjs";
 import { statusMain, accountMain, saveKeyMain } from "../scripts/lib/read.mjs";
+import { keyCreateMain, keyRevokeMain } from "../scripts/lib/keys.mjs";
 import {
   KEY,
   WALLET,
@@ -33,6 +35,15 @@ import {
   fakeSite,
   depsFor,
   ok,
+  NEW_SEED,
+  NEW_PUBLIC,
+  DIGEST,
+  EXPIRES_MS,
+  newSeedBytes,
+  pendingItem,
+  approvalView,
+  finishView,
+  revokeView,
 } from "./fixtures.mjs";
 
 const run = (main, argv, deps) => main(argv, deps).catch(envelopeFromError);
@@ -375,6 +386,287 @@ test("17. key revoked mid-trade: KEY_EXPIRED", async () => {
   assert.equal(api.posts().length, 1);
 });
 
+const KC = ["--idempotency-key", KEY];
+const acctApi = () => fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }]);
+
+function keySetup({ doc, walletScope = "main", byKey = {}, api, clock, run: wrap } = {}) {
+  const signer = fakeSigner({ raw: doc === undefined ? undefined : JSON.stringify(doc), walletScope });
+  const site = fakeSite({ byKey });
+  const a = api ?? acctApi();
+  const c = clock ?? fakeClock();
+  const deps = depsFor({ signer, api: a, site, clock: c, randomBytes: newSeedBytes });
+  if (wrap) deps.runCommand = wrap(site.run, signer);
+  const stored = () => {
+    const v = signer.store.get(signer.name);
+    return v === undefined ? undefined : JSON.parse(v);
+  };
+  return { signer, site, api: a, clock: c, deps, stored };
+}
+
+const fullPath = (over = {}) => ({
+  [`${KEY}:key`]: { views: [approvalView()] },
+  [`${KEY}:finish`]: { views: [finishView("done")] },
+  ...over,
+});
+
+const verifies = (pubHex, digest, sig) =>
+  crypto.verify(
+    null,
+    Buffer.from(digest.slice(2), "hex"),
+    crypto.createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(pubHex.slice(2), "hex")]), format: "der", type: "spki" }),
+    Buffer.from(sig.slice(2), "hex"),
+  );
+
+const acpOf = (site, action) => site.acpCalls().filter((c) => c.argv[3] === action);
+
+test("key 1. the pending key is in the vault before the card is filed", async () => {
+  let atFiling;
+  const t = keySetup({
+    byKey: { [`${KEY}:key`]: { views: [siteViews.pending] } },
+    run: (inner, signer) => async (argv, opts) => {
+      if (argv[0] === "acp") atFiling = JSON.parse(signer.store.get(signer.name));
+      return inner(argv, opts);
+    },
+  });
+  await run(keyCreateMain, KC, t.deps);
+  assert.equal(atFiling.pending_key.public, NEW_PUBLIC);
+  assert.equal(atFiling.pending_key.stage, "filed");
+  assert.equal(atFiling.pending_key.siteKey, `${KEY}:key`);
+  assert.equal(atFiling.pending_key.finishKey, `${KEY}:finish`);
+  assert.equal(atFiling.pending_key.env, "testnet");
+  assert.equal(atFiling.pending_key.days, 180);
+  assert.deepEqual(t.signer.saves[0].opts, { kind: "venue_credentials", label: "Variational · 0x0000…00a1" });
+});
+
+test("key 2. card still waiting at budget end: pending_owner_approval, pending kept, no finish", async () => {
+  const t = keySetup({ byKey: { [`${KEY}:key`]: { views: [siteViews.pending] } } });
+  const env = await run(keyCreateMain, KC, t.deps);
+  assert.equal(env.ok, true);
+  assert.equal(env.status, "pending_owner_approval");
+  assert.equal(env.data.step, "key");
+  assert.equal(env.data.siteKey, `${KEY}:key`);
+  assert.equal(t.stored().pending_key.public, NEW_PUBLIC);
+  assert.equal(acpOf(t.site, "apikey-finish").length, 0);
+  assert.ok(t.clock.now() - t.clock.startedAt <= 110_000 - 8_000 - 35_000);
+  const r = keySetup({ byKey: { [`${KEY}:key`]: { views: [{ status: "running" }] } } });
+  assert.equal((await run(keyCreateMain, KC, r.deps)).status, "key_running");
+});
+
+test("key 3. full path: approve, sign the digest, finish, probe with the new key, adopt", async () => {
+  const t = keySetup({ doc: { agent_key: { address: "x" } }, byKey: fullPath() });
+  const env = await run(keyCreateMain, KC, t.deps);
+  assert.equal(env.status, "saved");
+  const [card] = acpOf(t.site, "apikey");
+  assert.deepEqual(card.argv, ["acp", "site", "variational", "apikey", "--public", NEW_PUBLIC, "--days", "180", "--network", "testnet", "--idempotency-key", `${KEY}:key`, "--json"]);
+  assert.equal(card.opts.env.BUTLER_SITE_WAIT_MS, "3000");
+  const [finish] = acpOf(t.site, "apikey-finish");
+  const sig = finish.argv[finish.argv.indexOf("--key-signature") + 1];
+  assert.deepEqual(finish.argv, ["acp", "site", "variational", "apikey-finish", "--approval", `${KEY}:key`, "--key-signature", sig, "--network", "testnet", "--idempotency-key", `${KEY}:finish`, "--json"]);
+  assert.match(sig, /^0x[0-9a-f]{128}$/);
+  assert.equal(verifies(NEW_PUBLIC, DIGEST, sig), true);
+  assert.equal(t.api.calls.length, 1);
+  assert.equal(t.api.calls[0].path, "/v1/account");
+  assert.equal(t.api.calls[0].headers["x-variational-key"], NEW_PUBLIC);
+  const doc = t.stored();
+  assert.equal(doc.pending_key, undefined);
+  assert.deepEqual(doc.agent_key, { address: "x" });
+  assert.equal(doc.api_key.public, NEW_PUBLIC);
+  assert.equal(doc.api_key.scope, "trade");
+  assert.equal(doc.api_key.name, `butler-${NEW_PUBLIC.slice(2, 10)}`);
+  assert.equal(doc.api_key.validUntil, new Date(EXPIRES_MS).toISOString());
+  assert.equal(env.data.validUntil, new Date(EXPIRES_MS).toISOString());
+  assert.equal(env.data.public, NEW_PUBLIC);
+  assert.equal(env.data.retiredKey, undefined);
+  assert.equal(env.idempotencyKey, KEY);
+});
+
+test("key 4. approval for another wallet, network, digest, key or expiry: no finish, pending dropped", async () => {
+  for (const [over, code] of [
+    [{ wallet: OTHER_WALLET }, "WALLET_MISMATCH"],
+    [{ env: "prod" }, "ENV_MISMATCH"],
+    [{ digest: "0x12" }, "KEY_CREATE_NOT_DONE"],
+    [{ public: PUBLIC }, "KEY_CREATE_NOT_DONE"],
+    [{ op: "leverage" }, "KEY_CREATE_NOT_DONE"],
+    [{ expiresAtMs: Date.parse("2026-12-02T00:00:00.000Z") + 200 * 86_400_000 }, "KEY_CREATE_NOT_DONE"],
+    [{ expiresAtMs: Date.parse("2026-12-01T00:00:00.000Z") }, "KEY_CREATE_NOT_DONE"],
+  ]) {
+    const t = keySetup({ byKey: fullPath({ [`${KEY}:key`]: { views: [approvalView(over)] } }) });
+    const env = await run(keyCreateMain, KC, t.deps);
+    assert.equal(env.error?.code, code, JSON.stringify(over));
+    assert.equal(acpOf(t.site, "apikey-finish").length, 0);
+    assert.equal(t.api.calls.length, 0);
+    assert.equal(t.stored(), undefined);
+  }
+});
+
+test("key 5. resume: a signed pending key that Variational knows is adopted with no acp", async () => {
+  for (const acct of [ok(account), accountPending, accountNotFound]) {
+    const t = keySetup({ doc: { api_key: keyItem(), pending_key: pendingItem({ stage: "signed" }) }, api: fakeApi([{ method: "GET", path: "/v1/account", reply: acct }]) });
+    const env = await run(keyCreateMain, ["--idempotency-key", "another-errand"], t.deps);
+    assert.equal(env.status, "saved");
+    assert.equal(t.site.calls.length, 0);
+    assert.equal(t.api.calls[0].headers["x-variational-key"], NEW_PUBLIC);
+    const doc = t.stored();
+    assert.equal(doc.api_key.public, NEW_PUBLIC);
+    assert.equal(doc.retired_key.public, PUBLIC);
+    assert.equal(doc.pending_key, undefined);
+    assert.equal(env.data.retiredKey, PUBLIC);
+    assert.equal(env.data.revoke, undefined);
+  }
+  const gone = keySetup({ doc: { pending_key: pendingItem({ stage: "signed" }) }, api: fakeApi([{ method: "GET", path: "/v1/account", reply: errors.keyRevoked }]) });
+  assert.equal((await run(keyCreateMain, KC, gone.deps)).error.code, "KEY_CREATE_NOT_DONE");
+  assert.equal(gone.stored(), undefined);
+  assert.equal(gone.site.calls.length, 0);
+});
+
+test("key 6. resume follows the stored card keys, not the new errand key", async () => {
+  const old = "old-errand";
+  const t = keySetup({
+    doc: { pending_key: pendingItem({ key: old }) },
+    byKey: { [`${old}:key`]: { filed: true, views: [approvalView()] }, [`${old}:finish`]: { views: [finishView("done")] } },
+  });
+  const env = await run(keyCreateMain, KC, t.deps);
+  assert.equal(env.status, "saved");
+  assert.equal(acpOf(t.site, "apikey").length, 0);
+  const [finish] = acpOf(t.site, "apikey-finish");
+  assert.equal(finish.argv[finish.argv.indexOf("--idempotency-key") + 1], `${old}:finish`);
+  assert.equal(finish.argv[finish.argv.indexOf("--approval") + 1], `${old}:key`);
+  for (const c of t.site.calls) assert.equal(JSON.stringify(c.argv).includes(`${KEY}:`), false);
+});
+
+test("key 7. card rejected or not done: pending dropped", async () => {
+  for (const [view, code] of [
+    [{ status: "rejected", summary: "declined" }, "OWNER_DECLINED"],
+    [{ status: "not_done", summary: "Variational is not letting this account create keys now" }, "KEY_CREATE_NOT_DONE"],
+    [{ status: "failed", summary: "expired", code: "SITE_CARD_EXPIRED" }, "KEY_CREATE_NOT_DONE"],
+  ]) {
+    const t = keySetup({ byKey: { [`${KEY}:key`]: { views: [view] } } });
+    const env = await run(keyCreateMain, KC, t.deps);
+    assert.equal(env.error.code, code);
+    assert.equal(t.stored(), undefined);
+    assert.equal(acpOf(t.site, "apikey-finish").length, 0);
+  }
+});
+
+test("key 8. finish unknown and the probe finds nothing: KEY_CREATE_UNKNOWN, pending kept", async () => {
+  const unknown = keySetup({ byKey: fullPath({ [`${KEY}:finish`]: { views: [finishView("unknown")] } }), api: fakeApi([{ method: "GET", path: "/v1/account", reply: errors.unknownKey }]) });
+  const e1 = await run(keyCreateMain, KC, unknown.deps);
+  assert.equal(e1.error.code, "KEY_CREATE_UNKNOWN");
+  const kept = unknown.stored().pending_key;
+  assert.equal(kept.public, NEW_PUBLIC);
+  assert.equal(kept.stage, "signed");
+  assert.equal(kept.digest, DIGEST);
+  assert.equal(kept.expiresAtMs, EXPIRES_MS);
+  const notDone = keySetup({ byKey: fullPath({ [`${KEY}:finish`]: { views: [finishView("not_done")] } }), api: fakeApi([{ method: "GET", path: "/v1/account", reply: errors.unknownKey }]) });
+  assert.equal((await run(keyCreateMain, KC, notDone.deps)).error.code, "KEY_CREATE_NOT_DONE");
+  assert.equal(notDone.stored(), undefined);
+  const lateOk = keySetup({ byKey: fullPath({ [`${KEY}:finish`]: { views: [finishView("not_done")] } }) });
+  assert.equal((await run(keyCreateMain, KC, lateOk.deps)).status, "saved");
+});
+
+test("key 9. --rotate: a duty files the old key's removal, the main wallet does not", async () => {
+  const duty = keySetup({ doc: { api_key: keyItem() }, walletScope: "duty", byKey: fullPath() });
+  const e1 = await run(keyCreateMain, [...KC, "--rotate"], duty.deps);
+  assert.equal(e1.status, "saved");
+  assert.equal(e1.data.retiredKey, PUBLIC);
+  const [rev] = acpOf(duty.site, "apikey-revoke");
+  assert.deepEqual(rev.argv, ["acp", "site", "variational", "apikey-revoke", "--public", PUBLIC, "--network", "testnet", "--idempotency-key", `${KEY}:revoke`, "--json"]);
+  assert.deepEqual(e1.data.revoke, { siteKey: `${KEY}:revoke`, filed: true });
+  assert.deepEqual(duty.stored().retired_key, { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil });
+  const main = keySetup({ doc: { api_key: keyItem() }, byKey: fullPath() });
+  const e2 = await run(keyCreateMain, [...KC, "--rotate"], main.deps);
+  assert.equal(e2.status, "saved");
+  assert.equal(e2.data.retiredKey, PUBLIC);
+  assert.equal(acpOf(main.site, "apikey-revoke").length, 0);
+  assert.equal(e2.data.revoke, undefined);
+});
+
+test("key 10. a usable key and no --rotate: nothing filed, nothing written", async () => {
+  const t = keySetup({ doc: { api_key: keyItem() } });
+  const env = await run(keyCreateMain, KC, t.deps);
+  assert.equal(env.status, "done");
+  assert.equal(env.data.state, "exists");
+  assert.equal(env.data.public, PUBLIC);
+  assert.equal(t.site.calls.length, 0);
+  assert.equal(t.api.calls.length, 0);
+  assert.equal(t.signer.saves.length, 0);
+  const expired = keySetup({ doc: { api_key: keyItem({ days: -1 }) }, byKey: fullPath() });
+  assert.equal((await run(keyCreateMain, KC, expired.deps)).status, "saved");
+  assert.equal(expired.stored().retired_key.public, PUBLIC);
+  assert.equal((await run(keyCreateMain, [...KC, "--days", "181"], t.deps)).error.code, "BAD_ARGS");
+  assert.equal((await run(keyCreateMain, [...KC, "--network", "mainnet"], t.deps)).error.code, "BAD_ARGS");
+});
+
+test("key 11. key_revoke refuses the active key; alreadyGone clears the retired one", async () => {
+  const active = keySetup({ doc: { api_key: keyItem() } });
+  assert.equal((await run(keyRevokeMain, ["--public", PUBLIC, ...KC], active.deps)).error.code, "KEY_IS_ACTIVE");
+  assert.equal(active.site.calls.length, 0);
+  const none = keySetup({ doc: { api_key: keyItem() } });
+  assert.equal((await run(keyRevokeMain, KC, none.deps)).data.state, "none");
+  assert.equal(none.site.calls.length, 0);
+  const stranger = keySetup({ doc: { api_key: keyItem() } });
+  assert.equal((await run(keyRevokeMain, ["--public", NEW_PUBLIC, ...KC], stranger.deps)).error.code, "KEY_NOT_RETIRED");
+  assert.equal((await run(keyRevokeMain, ["--public", "0x12", ...KC], stranger.deps)).error.code, "BAD_ARGS");
+  const doc = { api_key: keyItem({ seed: NEW_SEED }), retired_key: { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil } };
+  const t = keySetup({ doc, byKey: { [`${KEY}:revoke`]: { views: [revokeView()] } } });
+  const env = await run(keyRevokeMain, KC, t.deps);
+  assert.equal(env.status, "done");
+  assert.equal(env.data.alreadyGone, true);
+  const [rev] = acpOf(t.site, "apikey-revoke");
+  assert.deepEqual(rev.argv, ["acp", "site", "variational", "apikey-revoke", "--public", PUBLIC, "--network", "testnet", "--idempotency-key", `${KEY}:revoke`, "--json"]);
+  assert.equal(t.stored().retired_key, undefined);
+  assert.equal(t.stored().api_key.public, NEW_PUBLIC);
+  const wrong = keySetup({ doc, byKey: { [`${KEY}:revoke`]: { views: [revokeView({ wallet: OTHER_WALLET })] } } });
+  assert.equal((await run(keyRevokeMain, KC, wrong.deps)).error.code, "KEY_REVOKE_NOT_DONE");
+  assert.equal(wrong.stored().retired_key.public, PUBLIC);
+});
+
+test("key 12. no key action on the server, no acp, or no vault write: KEY_CREATE_UNAVAILABLE / VAULT_UNAVAILABLE", async () => {
+  const off = keySetup({ byKey: { [`${KEY}:key`]: { acp: { status: "refused", code: "SITE_ACTION_NOT_ENABLED", error: "Variational apikey is switched off" } } } });
+  const e1 = await run(keyCreateMain, KC, off.deps);
+  assert.equal(e1.error.code, "KEY_CREATE_UNAVAILABLE");
+  assert.equal(off.stored(), undefined);
+  const noAcp = keySetup({
+    run: () => async (argv) =>
+      argv[0] === "bevo-read" ? { code: 1, stdout: JSON.stringify({ error: "Not found", code: "not_found" }), stderr: "" } : { code: "ENOENT", stdout: "", stderr: "" },
+  });
+  assert.equal((await run(keyCreateMain, KC, noAcp.deps)).error.code, "KEY_CREATE_UNAVAILABLE");
+  assert.equal(noAcp.stored(), undefined);
+  const net = keySetup({ byKey: { [`${KEY}:key`]: { acp: { status: "refused", code: "SITE_BAD_ARGS", error: "network must match the server's Variational network" } } } });
+  assert.equal((await run(keyCreateMain, KC, net.deps)).error.code, "ENV_MISMATCH");
+  const vault = keySetup();
+  vault.signer.updateSecret = async () => {
+    throw Object.assign(new Error("full"), { name: "VaultError", code: "full" });
+  };
+  const e4 = await run(keyCreateMain, KC, vault.deps);
+  assert.equal(e4.error.code, "VAULT_UNAVAILABLE");
+  assert.equal(vault.site.calls.length, 0);
+  const bad = keySetup({ doc: { pending_key: { ...pendingItem(), stage: "x" } } });
+  assert.equal((await run(keyCreateMain, KC, bad.deps)).error.code, "VAULT_ITEM_UNREADABLE");
+  assert.equal(bad.site.calls.length, 0);
+});
+
+test("key 14. status names the key action", async () => {
+  const statusApi = () =>
+    fakeApi([
+      { method: "GET", path: "/v1/account", reply: ok(account) },
+      { method: "GET", path: "/v1/status", reply: ok({ status: "ok" }) },
+    ]);
+  const pend = await run(statusMain, [], keySetup({ doc: { pending_key: pendingItem() } }).deps);
+  assert.equal(pend.data.keyAction, "resume");
+  assert.deepEqual(pend.data.pending, { public: NEW_PUBLIC, stage: "filed" });
+  assert.equal(JSON.stringify(pend).includes(NEW_SEED.slice(2)), false);
+  assert.equal((await run(statusMain, [], keySetup().deps)).data.keyAction, "create");
+  assert.equal((await run(statusMain, [], keySetup({ doc: { api_key: keyItem({ days: -1 }) } }).deps)).data.keyAction, "rotate");
+  assert.equal((await run(statusMain, [], keySetup({ doc: { api_key: keyItem({ days: 5 }) }, api: statusApi() }).deps)).data.keyAction, "rotate");
+  const retired = await run(statusMain, [], keySetup({ doc: { api_key: keyItem({ seed: NEW_SEED }), retired_key: { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil } }, api: statusApi() }).deps);
+  assert.equal(retired.data.keyAction, "revoke_retired");
+  assert.deepEqual(retired.data.retired, { public: PUBLIC, validUntil: keyItem().validUntil });
+  const fine = await run(statusMain, [], keySetup({ doc: { api_key: keyItem() }, api: statusApi() }).deps);
+  assert.equal(fine.data.keyAction, null);
+  assert.equal(fine.data.pending, null);
+});
+
 const stdinOf = (obj) => Readable.from([Buffer.from(typeof obj === "string" ? obj : JSON.stringify(obj))]);
 const saveInput = (over = {}) => {
   const item = keyItem();
@@ -409,12 +701,28 @@ test("18. save_key: refusals, and a good item keeps the other keys", async () =>
 
 test("19. the secret never reaches an envelope or stdout", async () => {
   const secretHex = SEED.slice(2);
+  const newHex = NEW_SEED.slice(2);
   const outs = [];
   const check = (env) => {
     const text = JSON.stringify(env);
     outs.push(text);
     assert.equal(text.toLowerCase().includes(secretHex), false, text.slice(0, 200));
+    assert.equal(text.toLowerCase().includes(newHex), false, text.slice(0, 200));
   };
+  const planted = { api_key: keyItem(), pending_key: pendingItem() };
+  const signedPlant = { api_key: keyItem(), pending_key: pendingItem({ stage: "signed" }) };
+  const kc = (doc, byKey, api) => keySetup({ doc, byKey, api }).deps;
+  check(await run(statusMain, [], keySetup({ doc: planted, api: fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }, { method: "GET", path: "/v1/status", reply: ok({ status: "ok" }) }]) }).deps));
+  check(await run(keyCreateMain, KC, kc(planted, { [`${KEY}:key`]: { filed: true, views: [siteViews.pending] } })));
+  check(await run(keyCreateMain, KC, kc(planted, { [`${KEY}:key`]: { filed: true, views: [approvalView({ wallet: OTHER_WALLET })] } })));
+  check(await run(keyCreateMain, KC, kc(planted, { [`${KEY}:key`]: { filed: true, views: [{ status: "rejected", summary: "no" }] } })));
+  check(await run(keyCreateMain, KC, kc(signedPlant, { [`${KEY}:key`]: { filed: true, views: [approvalView()] }, [`${KEY}:finish`]: { filed: true, views: [finishView("unknown")] } }, fakeApi([{ method: "GET", path: "/v1/account", reply: errors.unknownKey }]))));
+  check(await run(keyCreateMain, KC, kc(signedPlant, {}, fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }]))));
+  check(await run(keyCreateMain, KC, kc({ pending_key: { ...pendingItem(), days: "x" } })));
+  check(await run(keyCreateMain, KC, kc(undefined, { [`${KEY}:key`]: { acp: { status: "refused", code: "SITE_ACTION_NOT_ENABLED", error: "off" } } })));
+  check(await run(keyCreateMain, [NEW_SEED], kc(planted)));
+  check(await run(keyCreateMain, ["--secret", NEW_SEED, ...KC], kc(planted)));
+  check(await run(keyRevokeMain, ["--public", NEW_SEED.slice(0, 40), ...KC], kc(planted)));
   check(await run(openMain, OPEN, setup({ item: keyItem({ days: -1 }) }).deps));
   check(await run(openMain, OPEN, setup({ item: { ...keyItem(), public: keyItem({ seed: OTHER_SEED }).public } }).deps));
   check(await run(openMain, OPEN, setup({ item: { ...keyItem(), env: "x" } }).deps));
@@ -438,7 +746,12 @@ test("19. the secret never reaches an envelope or stdout", async () => {
   assert.equal(child.stdout.includes(secretHex), false);
   assert.equal(child.stderr.includes(secretHex), false);
   assert.equal(JSON.parse(child.stdout).error.code, "BAD_ARGS");
-  assert.ok(outs.length >= 16);
+  const kscript = fileURLToPath(new URL("../scripts/key_create.mjs", import.meta.url));
+  const kchild = spawnSync(process.execPath, [kscript, "--secret", NEW_SEED], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  assert.equal(kchild.status, 2);
+  assert.equal(kchild.stdout.includes(newHex), false);
+  assert.equal(kchild.stderr.includes(newHex), false);
+  assert.ok(outs.length >= 27);
 });
 
 test("20. status picks the path", async () => {

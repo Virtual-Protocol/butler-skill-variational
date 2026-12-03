@@ -176,3 +176,19 @@ test("GET retries once on rate limit within 5 s, never on POST", async () => {
   const api4 = fakeApi([{ method: "GET", path: "/v1/account", reply: ["network", ok({ equity: "2" })] }]);
   assert.equal((await clientWith(api4).get("/v1/account")).equity, "2");
 });
+
+test("signDigest signs the raw 32 digest bytes; anything else is refused", () => {
+  const key = parseApiKeyItem(keyItem());
+  const digest = "0x02916bc5a4c872598ebd1d0b607fddc0931b5137ee2cb0a5bc79bbd3ee09363a";
+  const sig = key.signDigest(digest);
+  assert.match(sig, /^0x[0-9a-f]{128}$/);
+  const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(key.public.slice(2), "hex")]);
+  const pub = crypto.createPublicKey({ key: spki, format: "der", type: "spki" });
+  const sigBytes = Buffer.from(sig.slice(2), "hex");
+  assert.equal(crypto.verify(null, Buffer.from(digest.slice(2), "hex"), pub, sigBytes), true);
+  assert.equal(crypto.verify(null, Buffer.from(digest, "utf8"), pub, sigBytes), false);
+  assert.equal(key.signDigest(digest.toUpperCase().replace("0X", "0x")), sig);
+  for (const bad of ["0x12", digest + "00", digest.slice(2), "0x" + "zz".repeat(32), 42, null]) {
+    assert.throws(() => key.signDigest(bad), (e) => e.code === "DIGEST_INVALID");
+  }
+});
