@@ -11,7 +11,7 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 ## Filing
 
 ```json
-{"recipe": "variational-open@2.3.0", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
+{"recipe": "variational-open@2.3.1", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
  "wallet": "new", "fundUsdc": 5, "autoExecute": true,
  "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
 ```

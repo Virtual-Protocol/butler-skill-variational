@@ -1,13 +1,13 @@
 # Changelog
 
-## 2.3.0
+## 2.3.1
 
 - New duty template `templates/variational-open/` (`metadata.butler.templates`): opens one
   Variational position from the duty's own wallet and holds it. Strict order: read, sign up only
   on `Account: none yet`, move Base USDC to Arbitrum only once the account exists, deposit once,
   open, done. At most one send a tick; every key saved before it is sent; an unclear answer is
   read again, and a failure is reported only after 6 in a row. Filed as
-  `variational-open@2.3.0` with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`.
+  `variational-open@2.3.1` with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`.
 - `fundUsdc` is exactly the money the owner named. With no `SIZE_USD`, the position is
   `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit (`references/duty.md`). `SIZE_USD` may be
   at most that much: `cents_down((funds - fee) * 0.9 * LEVERAGE)` before money moves and
