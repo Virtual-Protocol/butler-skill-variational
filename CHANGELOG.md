@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.3.2
+
+- `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck
+  pass `next_at`, so the status line shows the real retry time. `saving_sessions` now reads
+  "Variational busy". The README says how to write the title (fund as a number, never the check
+  interval). `references/setup.md` lists both signup summaries.
+
+## 2.3.1
+
+- New duty template `templates/variational-open/` (`metadata.butler.templates`): opens one
+  Variational position from the duty's own wallet and holds it. Strict order: read, sign up only
+  on `Account: none yet`, move Base USDC to Arbitrum only once the account exists, deposit once,
+  open, done. At most one send a tick; every key saved before it is sent; an unclear answer is
+  read again, and a failure is reported only after 6 in a row. Filed as
+  `variational-open@2.3.1` with `"wallet": "new"`, `fundUsdc` and `"autoExecute": true`.
+- `fundUsdc` is exactly the money the owner named. With no `SIZE_USD`, the position is
+  `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit (`references/duty.md`). `SIZE_USD` may be
+  at most that much: `cents_down((funds - fee) * 0.9 * LEVERAGE)` before money moves and
+  `cents_down(Balance * 0.9 * LEVERAGE)` after the deposit; a bigger one stops with `too_big`.
+- An open whose result is unclear twice, with no position on the read, stops with `open_failed`.
+  A read that already shows a Variational balance goes straight to the open, with no second
+  move or deposit.
+- A duty never hand-writes `signup`, `deposit`, `open` or `tpsl`: the Butler refuses that code at
+  filing and names the template. Needs the Butler version with that check.
+- Unit tests for the template (`tests/test_template_variational_open.py`) run in CI.
+
 ## 2.2.0
 
 - New read `acp site variational points`: last drop's points, weekly points, next drop and the

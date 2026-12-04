@@ -21,6 +21,9 @@ One Butler skill, published by the
   means
 - `CHANGELOG.md` - one entry per version; every change bumps `version` in SKILL.md
 
+One duty template, `templates/variational-open/`: a duty that opens one position from its own
+wallet and holds it (`recipe.json`, `duty.py`, `README.md`). Its tests are in `tests/`.
+
 One helper script, `scripts/venue.py` (Python standard library): it empties a duty's own Variational account when the duty is deleted. Every other step is a command the Butler sandbox already has.
 
 Validate locally:
@@ -28,4 +31,5 @@ Validate locally:
 ```sh
 curl -sSLO https://virtual-protocol.github.io/butler-skills/tools/validate.py
 python3 validate.py --standalone .
+python3 -m unittest discover -s tests -v
 ```
