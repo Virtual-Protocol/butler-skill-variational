@@ -205,7 +205,28 @@ export async function resolveWallet(signerMod, { idempotencyKey, deadline } = {}
   if (!/^0x[0-9a-f]{40}$/.test(address)) {
     throw new SkillError("SIGNER_NOT_CONFIGURED", "The signer named no wallet.");
   }
-  return { address, walletScope: signer.walletScope ?? null };
+  return { address, walletScope: signer.walletScope ?? null, approval: signer.approval ?? null };
+}
+
+export const DUTY_SESSION_RE = /^agent:main:bevo:duty:[0-9a-f-]{36}$/i;
+
+export function inDutySession(env = process.env) {
+  return DUTY_SESSION_RE.test(String(env?.BEVO_SESSION_ID ?? "").trim());
+}
+
+export function dutyTradeRefusal({ inDuty, walletScope, approval, exit }) {
+  if (!inDuty) return null;
+  if (walletScope !== "duty") {
+    return new SkillError("DUTY_WALLET_REQUIRED", "A duty trades on Variational only from its own wallet, and this one runs on the main wallet.", {
+      hint: "Nothing was sent. Tell the owner: a Variational duty needs its own wallet (the variational-open template sets one up).",
+    });
+  }
+  if (!exit && approval !== "auto") {
+    return new SkillError("DUTY_NOT_HANDS_FREE", "This duty is not live with auto-execute, so on Variational it only closes and cancels.", {
+      hint: "Nothing was sent. The owner turns on auto-execute for the duty, or resumes it, first.",
+    });
+  }
+  return null;
 }
 
 export function vaultName(signerMod, wallet) {

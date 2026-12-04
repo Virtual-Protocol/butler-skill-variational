@@ -101,6 +101,8 @@ needs none) and waits for it. The card carries the key's network; a server on an
 | `LEVERAGE_UNAVAILABLE`, `LEVERAGE_NOT_ALLOWED` | Use the `acp site variational` card. |
 | `LEVERAGE_NOT_SET`, `ENV_MISMATCH`, `WALLET_MISMATCH` | Nothing was ordered: relay it. |
 | `RATE_LIMITED`, `VENUE_DOWN`, `BANNED` | Try once later; never loop. |
+| `DUTY_WALLET_REQUIRED` | A duty on the main wallet: nothing was sent. A Variational duty needs its own wallet. |
+| `DUTY_NOT_HANDS_FREE` | The duty is not live with auto-execute: nothing was sent. It may still close and cancel. |
 
 ## The key
 

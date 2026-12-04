@@ -9,6 +9,8 @@ import {
   DAY_MS,
   loadSigner,
   resolveWallet,
+  dutyTradeRefusal,
+  inDutySession,
   readApiKey,
   readVaultDoc,
   apiKeyFromDoc,
@@ -60,8 +62,12 @@ export function clientFor(key, d) {
   return createClient({ key, fetch: d.fetch, now: d.now, sleep: d.sleep, budgetLeftMs: d.budgetLeftMs });
 }
 
-export async function openSession(d, signerMod, { idempotencyKey = null, needTrade = false } = {}) {
-  const { address, walletScope } = await resolveWallet(signerMod, { idempotencyKey, deadline: d.now() + d.budgetLeftMs() });
+export async function openSession(d, signerMod, { idempotencyKey = null, needTrade = false, exit = false } = {}) {
+  const { address, walletScope, approval } = await resolveWallet(signerMod, { idempotencyKey, deadline: d.now() + d.budgetLeftMs() });
+  if (needTrade) {
+    const refused = dutyTradeRefusal({ inDuty: inDutySession(d.env), walletScope, approval, exit });
+    if (refused) throw refused;
+  }
   const read = await readApiKey(signerMod, address);
   const key = requireUsableKey(read, { needTrade, now: d.now() });
   const warnings = keyWarnings(keyExpiry(key.validUntil, d.now()));

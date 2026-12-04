@@ -364,7 +364,7 @@ export async function closeMain(argv, deps = {}) {
   const slippage = slippageArg(args.slippage);
   const cid = clientOrderId(KEY, "close");
   return guard(async () => {
-    const s = await openSession(d, signerMod, { idempotencyKey: KEY, needTrade: true });
+    const s = await openSession(d, signerMod, { idempotencyKey: KEY, needTrade: true, exit: true });
     const instr = await instrumentOf(s, sym);
     const asset = requireTradable(instr, { opening: false });
     let existing = await findByCid(s, cid);
@@ -597,7 +597,7 @@ export async function cancelMain(argv, deps = {}) {
   if (args["client-order-id"] !== undefined && !/^[A-Za-z0-9_:-]{1,36}$/.test(args["client-order-id"])) throw badArgs("--client-order-id must be 1-36 of [A-Za-z0-9_:-]");
   const sym = args.market !== undefined ? toApiSymbol(args.market) : undefined;
   return guard(async () => {
-    const s = await openSession(d, signerMod, { idempotencyKey: KEY, needTrade: true });
+    const s = await openSession(d, signerMod, { idempotencyKey: KEY, needTrade: true, exit: true });
     if (args.order !== undefined || args["client-order-id"] !== undefined) {
       const query = args.order !== undefined ? { order_id: args.order } : { client_order_id: args["client-order-id"] };
       let order;

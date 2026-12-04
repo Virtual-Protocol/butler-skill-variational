@@ -312,6 +312,28 @@ test("14. close: all, percent floored, reduce_only", async () => {
   assert.equal((await run(closeMain, ["--market", "BTC", "--idempotency-key", KEY], setup({ api: none }).deps)).error.code, "NO_POSITION");
 });
 
+test("14b. a duty trades only from its own wallet and only hands-free; close and cancel still run", async () => {
+  const env = { BEVO_SESSION_ID: "agent:main:bevo:duty:11111111-2222-3333-4444-555555555555" };
+  const inDuty = (walletScope, approval, api) =>
+    depsFor({ signer: fakeSigner({ item: keyItem(), walletScope, approval }), api, env });
+  const mainApi = openApi();
+  assert.equal((await run(openMain, OPEN, inDuty("main", "auto", mainApi))).error.code, "DUTY_WALLET_REQUIRED");
+  assert.equal(mainApi.posts().length, 0);
+  const cardApi = openApi();
+  assert.equal((await run(openMain, OPEN, inDuty("duty", "card", cardApi))).error.code, "DUTY_NOT_HANDS_FREE");
+  assert.equal(cardApi.posts().length, 0);
+  const cid = clientOrderId(KEY, "close");
+  const mainClose = closeApi(cid);
+  assert.equal((await run(closeMain, ["--market", "BTC", "--idempotency-key", KEY], inDuty("main", "auto", mainClose))).error.code, "DUTY_WALLET_REQUIRED");
+  assert.equal(mainClose.posts().length, 0);
+  const exitApi = closeApi(cid);
+  assert.equal((await run(closeMain, ["--market", "BTC", "--idempotency-key", KEY], inDuty("duty", "card", exitApi))).status, "done");
+  const live = await run(openMain, OPEN, inDuty("duty", "auto", openApi()));
+  assert.ok(!["DUTY_WALLET_REQUIRED", "DUTY_NOT_HANDS_FREE"].includes(live.error?.code));
+  const chat = await run(openMain, OPEN, depsFor({ signer: fakeSigner({ item: keyItem() }), api: openApi() }));
+  assert.ok(!["DUTY_WALLET_REQUIRED", "DUTY_NOT_HANDS_FREE"].includes(chat.error?.code));
+});
+
 test("15. cancel: query only, never a body; batch by symbol", async () => {
   const o = limitOrder();
   const api = fakeApi([

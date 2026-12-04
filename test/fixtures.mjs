@@ -133,7 +133,7 @@ export function fakeClock(start = T0) {
   return { now: () => t, sleep: async (ms) => { t += ms; }, startedAt: start, advance: (ms) => { t += ms; } };
 }
 
-export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false, walletScope = "main" } = {}) {
+export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false, walletScope = "main", approval = undefined } = {}) {
   const store = new Map();
   const name = `variational.${wallet.toLowerCase()}`;
   if (raw !== undefined) store.set(name, raw);
@@ -145,7 +145,7 @@ export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined,
     store,
     saves,
     name,
-    mainSigner: async () => ({ address: wallet, walletScope }),
+    mainSigner: async () => ({ address: wallet, walletScope, approval }),
     venueCredentialName: (label, w) => `${label}.${String(w).toLowerCase()}`,
     getSecret: async (n) => (store.has(n) ? { status: "ok", value: store.get(n), etag: "e1" } : { status: pending ? "pending" : "not_found" }),
     updateSecret: async (n, fn, opts) => {
@@ -250,10 +250,10 @@ export function fakeSite({ views = [], filedBefore = false, acp = { status: "pen
   return { run, calls, acpCalls: () => calls.filter((c) => c.argv[0] === "acp") };
 }
 
-export function depsFor({ signer, api, site = fakeSite(), clock = fakeClock(), stdin, randomBytes } = {}) {
+export function depsFor({ signer, api, site = fakeSite(), clock = fakeClock(), stdin, randomBytes, env = {} } = {}) {
   return {
     randomBytes,
-    env: {},
+    env,
     fetch: api.fetch,
     now: clock.now,
     sleep: clock.sleep,
