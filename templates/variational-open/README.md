@@ -30,8 +30,8 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
   that wallet up on Variational, which accepts Variational's Terms; the wallet's balance is the
   most it can lose.
-- Title: `Variational: {MARKET} {SIDE}, $<fund>, {LEVERAGE}x`, fund (`fundUsdc`) as a number,
-  e.g. `Variational: {MARKET} {SIDE}, $5, {LEVERAGE}x`. No `{SIZE_USD}` unless it is in params.
+- Title: `Variational: {MARKET} {SIDE}, $<fund>, {LEVERAGE}x`, fund (`fundUsdc`) as a number.
+  No `{SIZE_USD}` unless in params. Never name the check interval: it opens once.
 
 ## What it does
 

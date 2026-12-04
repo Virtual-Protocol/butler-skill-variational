@@ -4,8 +4,8 @@
 
 - `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck
   pass `next_at`, so the status line shows the real retry time. `saving_sessions` now reads
-  "Variational busy". The README says how to write the title. `references/setup.md` lists both
-  signup summaries.
+  "Variational busy". The README says how to write the title (fund as a number, never the check
+  interval). `references/setup.md` lists both signup summaries.
 
 ## 2.3.1
 
