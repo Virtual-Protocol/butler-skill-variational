@@ -1,8 +1,8 @@
 ---
 name: variational
-description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders, deposit, open, close, limit, TP/SL, cancel, withdraw; cards, or scripts with a trading key."
+description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders, deposit, open, close, limit, TP/SL, cancel, withdraw; cards or a trading key. Duties use their own wallet."
 version: 3.0.0
-metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational leverage"],"requires":{"bins":["acp","bevo-read","bevo-wallet","node"]}}}
+metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop","variational duty","variational leverage"],"templates":["variational-open"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","bevo-wallet","node","python3"]}}}
 ---
 
 ## When to use
@@ -12,6 +12,8 @@ Your owner names **Variational** (Omni, omni.variational.io) and wants to:
 - **Look** - "my Variational balance", "my positions there", "my orders": step 1, then stop.
 - **Which markets are open** - "which swaps on Variational are closed now?", "is gold
   trading?": `acp site variational markets`, then stop (`references/account.md`).
+- **Points and the airdrop** - "my Variational points", "next drop", "$VAR airdrop":
+  `acp site variational points`, then stop (`references/account.md`).
 - **Fund** - "put 20 USDC into Variational": steps 1 to 4 with `deposit`.
 - **Open** - "long ETH on Variational with $50 at 3x": steps 1 to 4.
 - **Close, reverse, re-margin** - "close half my SOL", "flip it", "set my margin to 30": steps 1, 3, 4.
@@ -21,8 +23,7 @@ Your owner names **Variational** (Omni, omni.variational.io) and wants to:
 - **More than one act** - "fund it and long ETH", "close and withdraw": `references/flows.md`.
 
 Not this skill: Hyperliquid perps (`acp trade`), Papertrade, or anything your owner did
-not say is on Variational. Every Variational act and read is `acp site variational …`;
-this skill says which action fits an ask and what Variational's answers mean.
+not say is on Variational. Every Variational act and read is `acp site variational …`.
 
 ## Before you start
 
@@ -38,7 +39,7 @@ this skill says which action fits an ask and what Variational's answers mean.
 4. **No access code, ever.** Variational needs none, and the server handles one if it ever
    asks; your owner only approves the `signup` card (`references/setup.md`). Never ask for
    one, never repeat one they paste, and never put one in a command.
-5. **From chat only.** A duty is refused (`SITE_DUTY_NOT_ALLOWED`).
+5. **A duty runs Variational only from its own wallet** (`references/duty.md`). A duty on the main wallet is refused (`SITE_DUTY_NOT_ALLOWED`).
 6. **You never touch Omni's page.** No browser, no wallet connection, no clicks: the server
    runs every step.
 7. **Never write a Platforms row for Variational** (`bevo-platforms set`): it is kept
@@ -86,8 +87,8 @@ this skill says which action fits an ask and what Variational's answers mean.
    side and size. Quote those figures only from that line; another size gets none.
 
    For resting orders, and those that filled or were cancelled in the last day:
-   `acp site variational orders`. Never give a read a key: a key seen before answers with
-   its first, stale result instead of reading again. Relay what it says in plain
+   `acp site variational orders`. Never give a read a key in chat: a repeat key returns
+   the old result. Relay what it says in plain
    words (`references/account.md`). "Butler's wallet has no Variational account yet":
    say so, and that a deposit or an open starts with a sign-up card. A read is slow:
    run it once per errand, never in a loop. `not_done` or `unknown`: say you
@@ -151,9 +152,16 @@ this skill says which action fits an ask and what Variational's answers mean.
    - `unknown` - it may or may not have happened. Read step 1 before filing anything.
    - `rejected`, `failed` or a `SITE_*` code - relay what `acp` printed; it says what to do.
 
+### Duty usage
+
+A duty that opens one position and holds it is the `variational-open` template: file it with
+`"recipe"` set to the ref `recipe_search "variational"` returns. Never write that code: duty code
+calling `signup`, `deposit`, `open` or `tpsl` is refused at filing. Read `references/duty.md`
+first. Deleting the duty runs `scripts/venue.py` by itself: never run it yourself.
+
 ## Idempotency and retries
 
-Reads (`account`, `orders`) never take a key. Every card does: make one errand key from
+In chat, reads never take a key. Every card does: make one errand key from
 what was asked and when, such as `var:eth:long:50usd:20261027-1244` (market, side, size,
 the date and time of the ask), and add the step: `<KEY>:open`, `<KEY>:deposit`. A key is
 1-128 letters, digits and `: _ . -`. A key seen before answers with its first result, so a
@@ -170,7 +178,6 @@ a size). `SITE_*` codes come with their own message: relay it.
 
 ## Limits
 
-- **Markets:** any Variational lists. Swaps and stock perps keep market hours.
 - **Sizes:** Variational's own minimum (the read's `Market` line, per market and side, not
   Hyperliquid's $15) and maximum order size.
 - **Leverage:** 1 to 5. **Margin:** cross unless they ask for isolated, and a position keeps
@@ -183,9 +190,8 @@ a size). `SITE_*` codes come with their own message: relay it.
 - Size in dollars and leverage together: "a $150 ETH long with $50 of your money, at 3x".
 - Approval cards: what it does, then "approve it in the app".
 - A sign-up card: "approve it in the app; it accepts Variational's Terms, no code needed".
-- After a close or withdrawal: what the outcome says, and nothing else.
 - After a deposit or withdrawal, a gap the size of the card's fee is Variational's fee:
   say so, never call it missing money.
 - A read in plain words, from this turn's read: "$12.40 on Variational, no open positions".
 - A liquidation as the read says it: "about $69,476, 13% below the price now".
-- Never the browser, the server, an idempotency key or an approval id.
+- Never the browser, the server, a key or an approval id.

@@ -23,7 +23,8 @@ needed, and don't repeat it or put it in a command.
 
 How it can end:
 
-- `done`: "Variational is set up for Butler's wallet."
+- `done`: "Variational is set up for Butler's wallet." (main wallet) or "Variational is set up
+  for this duty's wallet." (duty wallet)
 - `not_done`: "Couldn't set up Variational right now." Nothing was set up. Tell your owner
   to try again later; file `signup` again, with a new errand key, only when they ask. Never
   file it on your own, and never more than once per ask.
