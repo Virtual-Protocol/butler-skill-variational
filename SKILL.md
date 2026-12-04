@@ -1,7 +1,7 @@
 ---
 name: variational
 description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders (read live), deposit, open, close, limit, TP/SL, cancel, withdraw, each a card. Duties use their own wallet."
-version: 2.3.1
+version: 2.3.2
 metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop","variational duty"],"templates":["variational-open"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
 ---
 

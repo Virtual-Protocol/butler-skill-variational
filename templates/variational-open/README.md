@@ -11,7 +11,7 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 ## Filing
 
 ```json
-{"recipe": "variational-open@2.3.1", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
+{"recipe": "variational-open@2.3.2", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
  "wallet": "new", "fundUsdc": 5, "autoExecute": true,
  "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
 ```
@@ -30,7 +30,8 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
   that wallet up on Variational, which accepts Variational's Terms; the wallet's balance is the
   most it can lose.
-- Title with real values: `Variational: ETH long, $5, 1x`.
+- Title: `Variational: {MARKET} {SIDE}, $<fund>, {LEVERAGE}x`, fund (`fundUsdc`) as a number,
+  e.g. `Variational: {MARKET} {SIDE}, $5, {LEVERAGE}x`. No `{SIZE_USD}` unless it is in params.
 
 ## What it does
 

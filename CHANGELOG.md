@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.2
+
+- `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck
+  pass `next_at`, so the status line shows the real retry time. `saving_sessions` now reads
+  "Variational busy". The README says how to write the title. `references/setup.md` lists both
+  signup summaries.
+
 ## 2.3.1
 
 - New duty template `templates/variational-open/` (`metadata.butler.templates`): opens one

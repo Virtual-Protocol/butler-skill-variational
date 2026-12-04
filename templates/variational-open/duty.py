@@ -183,13 +183,15 @@ def unclear(what):
 
 
 def market_closed():
-    put(wait_until=time.time() + WAIT_LONG_S)
-    bevo.status("market_closed", market=MARKET)
+    at = time.time() + WAIT_LONG_S
+    put(wait_until=at)
+    bevo.status("market_closed", market=MARKET, next_at=at)
 
 
 def saving_sessions():
-    put(wait_until=time.time() + WAIT_LONG_S)
-    bevo.status("saving_sessions")
+    at = time.time() + WAIT_LONG_S
+    put(wait_until=at)
+    bevo.status("saving_sessions", next_at=at)
 
 
 def setup_failed(why):
@@ -373,8 +375,9 @@ def check_read(facts, none_yet):
         if misses >= SETUP_TRIES:
             setup_failed("Variational's transfer fee could not be read")
             return
-        put(wait_until=time.time() + FEE_RETRY_S)
-        bevo.status("unclear")
+        at = time.time() + FEE_RETRY_S
+        put(wait_until=at)
+        bevo.status("unclear", next_at=at)
         return
     position = held(facts)
     if position is None:
@@ -537,8 +540,9 @@ def verify_deposit(facts):
     if balance < MIN_USDC:
         since = num(get("deposit_unclear_at")) or time.time()
         if time.time() - since < DEPOSIT_WAIT_S:
-            put(wait_until=time.time() + DEPOSIT_RECHECK_S)
-            bevo.status("depositing")
+            at = time.time() + DEPOSIT_RECHECK_S
+            put(wait_until=at)
+            bevo.status("depositing", next_at=at)
             return
         setup_failed("the deposit's result is unclear and Variational shows no balance after an hour")
         return
