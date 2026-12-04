@@ -64,7 +64,7 @@
     "depositing": "Deposit to Variational · check {next}",
     "market_closed": "{market} closed now · next try {next}",
     "opening": "Opening {side} {market} · check {next}",
-    "saving_sessions": "Variational busy · next try {next}",
+    "browser_limit": "Browser limit reached · next try {next}",
     "unclear": "Checking with Variational · check {next}"
   },
   "notes": {

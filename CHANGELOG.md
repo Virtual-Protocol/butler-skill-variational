@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.3
+
+- `variational-open`: the status that waits out the owner's browser allowance
+  (`VARIATIONAL_DUTY_BROWSER_RESERVE`, `SITE_BROWSER_BUDGET`) is now `browser_limit`,
+  "Browser limit reached · next try {next}". It used to read "Variational busy", which sent
+  testers looking at Variational when the limit was the owner's own daily browser sessions.
+
 ## 2.3.2
 
 - `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck
