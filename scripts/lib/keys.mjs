@@ -94,7 +94,7 @@ async function writeDoc(signerMod, wallet, change, hint) {
 async function loadDoc(signerMod, wallet) {
   const read = await readVaultDoc(signerMod, wallet);
   if (read.state === "none") {
-    if (read.vaultState === "not_found") return {};
+    if (read.vaultState === "not_found" || read.vaultState === "pending") return {};
     throw new SkillError("VAULT_UNAVAILABLE", "This Butler's vault is not ready, so no key can be kept.", {
       hint: "Nothing was filed. Use the `acp site variational` steps; never ask for a key or accept one pasted.",
       data: { vaultState: read.vaultState },

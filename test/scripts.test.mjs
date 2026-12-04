@@ -390,8 +390,8 @@ test("17. key revoked mid-trade: KEY_EXPIRED", async () => {
 const KC = ["--idempotency-key", KEY];
 const acctApi = () => fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }]);
 
-function keySetup({ doc, walletScope = "main", byKey = {}, api, clock, run: wrap } = {}) {
-  const signer = fakeSigner({ raw: doc === undefined ? undefined : JSON.stringify(doc), walletScope });
+function keySetup({ doc, walletScope = "main", byKey = {}, api, clock, run: wrap, pending = false } = {}) {
+  const signer = fakeSigner({ raw: doc === undefined ? undefined : JSON.stringify(doc), walletScope, pending });
   const site = fakeSite({ byKey });
   const a = api ?? acctApi();
   const c = clock ?? fakeClock();
@@ -437,6 +437,18 @@ test("key 1. the pending key is in the vault before the card is filed", async ()
   assert.equal(atFiling.pending_key.env, "testnet");
   assert.equal(atFiling.pending_key.days, 180);
   assert.deepEqual(t.signer.saves[0].opts, { kind: "venue_credentials", label: "Variational · 0x0000…00a1" });
+});
+
+test("key 1b. a vault never restored (pending) still takes the pending key and files the card", async () => {
+  const t = keySetup({ pending: true, byKey: { [`${KEY}:key`]: { views: [siteViews.pending] } } });
+  const env = await run(keyCreateMain, KC, t.deps);
+  assert.equal(env.ok, true);
+  assert.equal(env.status, "pending_owner_approval");
+  assert.equal(t.stored().pending_key.public, NEW_PUBLIC);
+  assert.equal(acpOf(t.site, "apikey").length, 1);
+  const status = await run(statusMain, [], setup({ signer: fakeSigner({ pending: true }) }).deps);
+  assert.equal(status.data.vaultState, "pending");
+  assert.equal(status.data.keyAction, "create");
 });
 
 test("key 2. card still waiting at budget end: pending_owner_approval, pending kept, no finish", async () => {

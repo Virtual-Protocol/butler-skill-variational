@@ -165,7 +165,7 @@ export async function statusMain(argv, deps = {}) {
     }
     if (read.state !== "ok") {
       data.vaultState = read.vaultState;
-      data.keyAction = read.vaultState === "not_found" ? action("create") : null;
+      data.keyAction = read.vaultState === "not_found" || read.vaultState === "pending" ? action("create") : null;
       return okEnvelope("done", data);
     }
     data.vaultState = "ok";
