@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.0.1
+
+- open.mjs and limit.mjs take `--margin isolated` (cross by default; an add follows the
+  position's mode). Before ordering they check Variational's mode for the market: the API
+  cannot switch it, so a market on the other mode (an isolated position closed through the
+  API leaves it isolated) sends nothing and answers `MARGIN_MODE_SITE`, and Butler files the
+  `acp site` card, which switches and trades in one approval. Also `MARGIN_MODE_HELD` and
+  `MARGIN_MODE_UNSUPPORTED`.
+
 ## 3.0.0
 
 - Builder API path (testnet today) when the vault holds a trading key for the wallet;
@@ -18,13 +27,6 @@
 - In a duty, API trades follow the server's duty rules: its own wallet only
   (`DUTY_WALLET_REQUIRED`) and live with auto-execute (`DUTY_NOT_HANDS_FREE`); close and cancel
   need only its own wallet. `key_create.mjs` also works in a vault the phone has not restored yet.
-- open.mjs and limit.mjs take `--margin isolated` (cross by default; an add follows the
-  position's mode). Before ordering they check Variational's mode for the market: the API
-  cannot switch it, so a market on the other mode (an isolated position closed through the
-  API leaves it isolated) sends nothing and answers `MARGIN_MODE_SITE`, and Butler files the
-  `acp site` card, which switches and trades in one approval. Also `MARGIN_MODE_HELD` and
-  `MARGIN_MODE_UNSUPPORTED`.
-
 ## 2.3.2
 
 - `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck
