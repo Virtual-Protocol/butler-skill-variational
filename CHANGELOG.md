@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.0.2
+
+- In a duty, key_create.mjs and key_revoke.mjs follow the trade rules before touching the
+  vault: the duty's own wallet only (`DUTY_WALLET_REQUIRED`) and live with auto-execute
+  (`DUTY_NOT_HANDS_FREE`). A duty on the main wallet no longer writes a half-made key into
+  the main wallet's item before the server refuses it.
+
 ## 3.0.1
 
 - open.mjs and limit.mjs take `--margin isolated` (cross by default; an add follows the

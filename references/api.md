@@ -151,6 +151,8 @@ key_create.mjs flags: `--rotate` replaces a key that still works; `--days <1-180
   chat key_revoke.mjs removes it only when the owner asks (one card). It removes only a
   retired or half-made key, never the one in use (`KEY_IS_ACTIVE`). `KEY_REVOKE_NOT_DONE`,
   `KEY_REVOKE_UNKNOWN`, `KEY_REVOKE_UNAVAILABLE`: relay it; the old key ends by itself.
+- In a duty, key_create.mjs and key_revoke.mjs run only on the duty's own wallet with
+  auto-execute on, like trades: `DUTY_WALLET_REQUIRED` or `DUTY_NOT_HANDS_FREE`, nothing written.
 - A `testnet` key trades test money. Deposit, withdraw, margin and sign-up stay
   `acp site variational` cards, and never for a `testnet` key.
 

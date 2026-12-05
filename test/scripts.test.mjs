@@ -462,12 +462,12 @@ test("17. key revoked mid-trade: KEY_EXPIRED", async () => {
 const KC = ["--idempotency-key", KEY];
 const acctApi = () => fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }]);
 
-function keySetup({ doc, walletScope = "main", byKey = {}, api, clock, run: wrap, pending = false } = {}) {
-  const signer = fakeSigner({ raw: doc === undefined ? undefined : JSON.stringify(doc), walletScope, pending });
+function keySetup({ doc, walletScope = "main", byKey = {}, api, clock, run: wrap, pending = false, approval, env } = {}) {
+  const signer = fakeSigner({ raw: doc === undefined ? undefined : JSON.stringify(doc), walletScope, pending, approval });
   const site = fakeSite({ byKey });
   const a = api ?? acctApi();
   const c = clock ?? fakeClock();
-  const deps = depsFor({ signer, api: a, site, clock: c, randomBytes: newSeedBytes });
+  const deps = depsFor({ signer, api: a, site, clock: c, randomBytes: newSeedBytes, env });
   if (wrap) deps.runCommand = wrap(site.run, signer);
   const stored = () => {
     const v = signer.store.get(signer.name);
@@ -676,6 +676,29 @@ test("key 8b. finish unknown, key absent: dropped only when the approval is olde
   const e2 = await run(keyCreateMain, KC, fresh.deps);
   assert.equal(e2.error.code, "KEY_CREATE_UNKNOWN");
   assert.equal(fresh.stored().pending_key.public, NEW_PUBLIC);
+});
+
+test("key 10. in a duty, key scripts run only from its own wallet and only hands-free; nothing written or filed", async () => {
+  const env = { BEVO_SESSION_ID: "agent:main:bevo:duty:11111111-2222-3333-4444-555555555555" };
+  const retired = { api_key: { ...keyItem(), public: NEW_PUBLIC }, retired_key: { public: PUBLIC, env: "testnet", validUntil: keyItem().validUntil } };
+  for (const [walletScope, approval, code] of [["main", "auto", "DUTY_WALLET_REQUIRED"], ["duty", "card", "DUTY_NOT_HANDS_FREE"]]) {
+    const create = keySetup({ walletScope, approval, env, byKey: fullPath() });
+    assert.equal((await run(keyCreateMain, KC, create.deps)).error.code, code);
+    assert.equal(create.stored(), undefined);
+    assert.equal(create.site.calls.length, 0);
+    const revoke = keySetup({ doc: retired, walletScope, approval, env, byKey: fullPath() });
+    assert.equal((await run(keyRevokeMain, ["--public", PUBLIC, ...KC], revoke.deps)).error.code, code);
+    assert.deepEqual(revoke.stored(), retired);
+    assert.equal(revoke.site.calls.length, 0);
+  }
+});
+
+test("key 10b. a live hands-free duty on its own wallet makes its key", async () => {
+  const env = { BEVO_SESSION_ID: "agent:main:bevo:duty:11111111-2222-3333-4444-555555555555" };
+  const t = keySetup({ walletScope: "duty", approval: "auto", env, byKey: fullPath() });
+  const e = await run(keyCreateMain, KC, t.deps);
+  assert.equal(e.status, "saved");
+  assert.equal(t.stored().api_key.public, NEW_PUBLIC);
 });
 
 test("key 9b. the duty revoke uses the retired key's own network", async () => {

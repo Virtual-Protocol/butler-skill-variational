@@ -5,6 +5,8 @@ import {
   badArgs,
   idempotencyKeyFrom,
   resolveWallet,
+  inDutySession,
+  dutyTradeRefusal,
   readVaultDoc,
   isPlainObject,
   parseApiKeyItem,
@@ -346,7 +348,9 @@ export async function keyCreateMain(argv, deps = {}) {
   const signerMod = await d.loadSigner(d.env);
   const KEY = idempotencyKeyFrom(args, "key_create", { isDev: signerMod.isDev === true });
   return guard(async () => {
-    const { address: wallet, walletScope } = await resolveWallet(signerMod, { idempotencyKey: KEY, deadline: d.now() + d.budgetLeftMs() });
+    const { address: wallet, walletScope, approval } = await resolveWallet(signerMod, { idempotencyKey: KEY, deadline: d.now() + d.budgetLeftMs() });
+    const refusal = dutyTradeRefusal({ inDuty: inDutySession(d.env), walletScope, approval, exit: false });
+    if (refusal) throw refusal;
     const doc = await loadDoc(signerMod, wallet);
     const ctx = { d, signerMod, wallet, walletScope, KEY };
     if (doc.pending_key !== undefined && doc.pending_key !== null) {
@@ -404,7 +408,9 @@ export async function keyRevokeMain(argv, deps = {}) {
   const signerMod = await d.loadSigner(d.env);
   const KEY = idempotencyKeyFrom(args, "key_revoke", { isDev: signerMod.isDev === true });
   return guard(async () => {
-    const { address: wallet, walletScope } = await resolveWallet(signerMod, { idempotencyKey: KEY, deadline: d.now() + d.budgetLeftMs() });
+    const { address: wallet, walletScope, approval } = await resolveWallet(signerMod, { idempotencyKey: KEY, deadline: d.now() + d.budgetLeftMs() });
+    const refusal = dutyTradeRefusal({ inDuty: inDutySession(d.env), walletScope, approval, exit: false });
+    if (refusal) throw refusal;
     const doc = await loadDoc(signerMod, wallet);
     const pubOf = (v) => (isPlainObject(v) && typeof v.public === "string" ? v.public.toLowerCase() : null);
     const target = asked ?? pubOf(doc.retired_key);
