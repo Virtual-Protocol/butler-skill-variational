@@ -232,6 +232,37 @@ async function leverageStep(s, d, { sym, asset, leverage, KEY, position }) {
   return lev;
 }
 
+function marginArg(raw) {
+  if (raw === undefined) return undefined;
+  const m = String(raw).trim().toLowerCase();
+  if (m !== "cross" && m !== "isolated") throw badArgs("--margin must be cross or isolated");
+  return m;
+}
+
+function marginStep({ instr, position, asked, asset, siteCommand }) {
+  const modes = Array.isArray(instr?.margin_modes) ? instr.margin_modes : null;
+  const held = sideOfSize(position?.size) !== null;
+  const now = typeof position?.margin_mode === "string" ? position.margin_mode : null;
+  const want = asked ?? (held && now ? now : modes && modes.length === 1 ? modes[0] : "cross");
+  if (modes && !modes.includes(want)) {
+    throw new SkillError("MARGIN_MODE_UNSUPPORTED", `${asset} trades on ${modes.join(" or ")} margin only on Variational.`, {
+      hint: "Nothing was sent. Say so and ask; never pick the mode for them.",
+      data: { marginModes: modes, wanted: want },
+    });
+  }
+  if (now === want || (now === null && want === "cross") || (modes && modes.length === 1)) return want;
+  if (held) {
+    throw new SkillError("MARGIN_MODE_HELD", `The open ${asset} position is on ${now ?? "unknown"} margin; a position keeps its mode.`, {
+      hint: "Nothing was sent. Say so; to change the mode they close it first.",
+      data: { marketMode: now, wanted: want },
+    });
+  }
+  throw new SkillError("MARGIN_MODE_SITE", `Variational has ${asset} on ${now ?? "unknown"} margin, and the API cannot switch it to ${want}.`, {
+    hint: `Nothing was sent. File the card instead: \`acp site variational ${siteCommand} … --margin ${want}\`; it switches the market and places the order in one approval.`,
+    data: { marketMode: now, wanted: want },
+  });
+}
+
 function checkTpSl({ side, mark, tp, sl }) {
   const long = side === "long";
   if (tp !== undefined && (long ? cmpDec(tp, mark) <= 0 : cmpDec(tp, mark) >= 0)) {
@@ -290,12 +321,14 @@ export async function openMain(argv, deps = {}) {
       tp: { type: "string" },
       sl: { type: "string" },
       slippage: { type: "string" },
+      margin: { type: "string" },
     },
     "open",
     deps,
   );
   const sym = toApiSymbol(args.market);
   const side = sideArg(args.side);
+  const margin = marginArg(args.margin);
   if ((args.usd === undefined) === (args.size === undefined)) throw badArgs("give exactly one of --usd or --size");
   const usd = decArg(args.usd, "usd");
   const size = decArg(args.size, "size");
@@ -320,6 +353,7 @@ export async function openMain(argv, deps = {}) {
           data: { positionSize: position.size },
         });
       }
+      marginStep({ instr, position, asked: margin, asset, siteCommand: "open" });
       const mark = await markOf(s, sym);
       const sized = sizeFor({ usd, size, price: mark, step: String(instr.size_step), minNotional: instr.min_notional });
       checkTpSl({ side, mark, tp, sl });
@@ -469,17 +503,20 @@ export async function limitMain(argv, deps = {}) {
       size: { type: "string" },
       leverage: { type: "string" },
       "reduce-only": { type: "boolean" },
+      margin: { type: "string" },
     },
     "limit",
     deps,
   );
   const sym = toApiSymbol(args.market);
   const side = sideArg(args.side, { required: true });
+  const margin = marginArg(args.margin);
   const price = decArg(args.price, "price");
   if ((args.usd === undefined) === (args.size === undefined)) throw badArgs("give exactly one of --usd or --size");
   const usd = decArg(args.usd, "usd");
   const size = decArg(args.size, "size");
   const reduceOnly = args["reduce-only"] === true;
+  if (reduceOnly && margin !== undefined) throw badArgs("--margin is only for an order that opens; drop it with --reduce-only");
   const leverage = leverageArg(args.leverage);
   const cid = clientOrderId(KEY, "limit");
   return guard(async () => {
@@ -499,6 +536,7 @@ export async function limitMain(argv, deps = {}) {
       const sized = sizeFor({ usd, size, price, step: String(instr.size_step), minNotional: instr.min_notional });
       if (!reduceOnly) {
         const position = await positionOf(s, sym);
+        marginStep({ instr, position, asked: margin, asset, siteCommand: "limit" });
         const lev = await leverageStep(s, d, { sym, asset, leverage, KEY, position });
         if (lev.state === "waiting") return waitingEnvelope(lev, { market: asset, leverage, KEY, warnings: s.warnings });
       }

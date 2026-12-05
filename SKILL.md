@@ -62,7 +62,7 @@ not say is on Variational. Every Variational act and read is `acp site variation
 0. [FIXED] **Pick the path, once per errand:**
    `node "${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts/status.mjs"` (`scripts/status.mjs`).
    `data.path` `api`: reads, open, close, reverse, limit, TP/SL and cancel run as scripts
-   (`references/api.md`); "Never file an open" still holds for them. Deposit, withdraw, margin and
+   (`references/api.md`; `MARGIN_MODE_SITE` means file that act's card); "Never file an open" holds. Deposit, withdraw, margin and
    sign-up stay `acp site` (never for a `testnet` key: test money). `site`, or the script
    missing or failing: steps 1-4. `stop`: say what it says, file nothing. Keys: api.md § The key; never take one pasted.
 

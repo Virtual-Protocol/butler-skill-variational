@@ -23,10 +23,10 @@ node "$S/status.mjs"
 node "$S/account.mjs" --market <SYMBOL>
 node "$S/orders.mjs" --market <SYMBOL>
 node "$S/markets.mjs" --market <SYMBOL>
-node "$S/open.mjs" --market <SYMBOL> --side <SIDE> --usd <USD> --leverage <N> --idempotency-key <KEY>:open
+node "$S/open.mjs" --market <SYMBOL> --side <SIDE> --usd <USD> --leverage <N> [--margin isolated] --idempotency-key <KEY>:open
 node "$S/close.mjs" --market <SYMBOL> --percent <1-100> --idempotency-key <KEY>:close
 node "$S/reverse.mjs" --market <SYMBOL> --idempotency-key <KEY>:reverse
-node "$S/limit.mjs" --market <SYMBOL> --side <SIDE> --price <PRICE> --usd <USD> --leverage <N> --idempotency-key <KEY>:limit
+node "$S/limit.mjs" --market <SYMBOL> --side <SIDE> --price <PRICE> --usd <USD> --leverage <N> [--margin isolated] --idempotency-key <KEY>:limit
 node "$S/tpsl.mjs" --market <SYMBOL> --tp <PRICE> --sl <PRICE> --idempotency-key <KEY>:tpsl
 node "$S/cancel.mjs" --market <SYMBOL> --idempotency-key <KEY>:cancel
 node "$S/leverage.mjs" --market <SYMBOL> --leverage <N> --idempotency-key <KEY>:lev
@@ -43,12 +43,17 @@ node "$S/key_revoke.mjs" --idempotency-key <KEY>
 - scripts/open.mjs: a market order. `--size <COINS>` instead of `--usd`; `--side` defaults to
   long, `--leverage` to 1 (1 to 5). `--tp` and `--sl` attach a take profit and a stop loss.
   `--slippage` (default 0.01, at most 0.05) caps how far the fill may be from the mark.
+  `--margin isolated` only when they ask for isolated; cross otherwise, and an add follows
+  the position's mode. The API cannot switch a market's mode: when Variational has the
+  market on the other mode (an isolated position closed here leaves it isolated), nothing
+  is sent and the answer is `MARGIN_MODE_SITE`.
 - scripts/close.mjs: no `--percent` or `--size` closes all of it. A full close also ends
   that market's TP/SL.
 - scripts/reverse.mjs: flips the position at the same size. TP/SL orders are not moved:
   `data.tpslLeft` lists the ones still resting; offer a new tpsl only if they asked.
 - scripts/limit.mjs: waits for the price. `--size` instead of `--usd`; `--reduce-only` only
   shrinks a position (no leverage step then). A price that would fill now is refused.
+  `--margin` works as for open.mjs (never with `--reduce-only`).
 - scripts/tpsl.mjs: needs a position. It cancels the old TP (or SL) it replaces, then places
   the new one for the position's size now; an add later is not covered.
 - scripts/cancel.mjs: one of `--market` (all orders there), `--all`, `--order <ID>` or
@@ -96,6 +101,9 @@ needs none) and waits for it. The card carries the key's network; a server on an
 | `SIZE_TOO_SMALL`, `SIZE_TOO_BIG` | Say the limit in `data` and ask. |
 | `POSITION_CONFLICT` | They hold the other side: offer close or reverse. |
 | `LIMIT_WOULD_FILL` | Offer a market open, or a price past the mark. |
+| `MARGIN_MODE_SITE` | Nothing was sent. File the same act as its `acp site variational open` or `limit` card with `--margin <data.wanted>`: it switches the market and trades in one approval. |
+| `MARGIN_MODE_HELD` | Their open position keeps its mode: say so; to change it they close first. |
+| `MARGIN_MODE_UNSUPPORTED` | The market has only the mode in `data.marginModes`: say so and ask. |
 | `ORDER_REJECTED` | Nothing filled: relay `data.reason`. |
 | `ORDER_UNKNOWN`, `LEVERAGE_UNKNOWN` | It may have happened: read account and orders first. |
 | `LEVERAGE_UNAVAILABLE`, `LEVERAGE_NOT_ALLOWED` | Use the `acp site variational` card. |

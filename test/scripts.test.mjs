@@ -208,6 +208,56 @@ test("9. short while long: POSITION_CONFLICT", async () => {
   assert.equal(t.site.calls.length, 0);
 });
 
+test("9c. margin: a market Omni left isolated refuses a plain open; --margin isolated trades it", async () => {
+  const isoZero = position({ size: "0", leverage: "1", margin: "isolated" });
+  const isoHeld = position({ size: "0.00033", leverage: "1", margin: "isolated" });
+  const api = openApi({ positions: [ok(isoZero)] });
+  const t = setup({ api });
+  const env = await run(openMain, OPEN, t.deps);
+  assert.equal(env.error.code, "MARGIN_MODE_SITE");
+  assert.deepEqual(env.data, { marketMode: "isolated", wanted: "cross" });
+  assert.match(env.error.hint, /acp site variational open … --margin cross/);
+  assert.equal(api.posts().length, 0);
+  assert.equal(t.site.calls.length, 0);
+
+  const iso = setup({ api: openApi({ positions: [ok(isoZero), ok(isoHeld)] }) });
+  const done = await run(openMain, [...OPEN, "--margin", "isolated"], iso.deps);
+  assert.equal(done.status, "done");
+  assert.equal(done.data.position.marginMode, "isolated");
+  assert.equal("margin_mode" in iso.api.posts()[0].body, false);
+
+  const cross = setup();
+  const wantIso = await run(openMain, [...OPEN, "--margin", "isolated"], cross.deps);
+  assert.equal(wantIso.error.code, "MARGIN_MODE_SITE");
+  assert.deepEqual(wantIso.data, { marketMode: "cross", wanted: "isolated" });
+  assert.equal(cross.api.posts().length, 0);
+});
+
+test("9d. margin: a held position keeps its mode; bad or unsupported modes send nothing", async () => {
+  const isoHeld = position({ size: "0.00033", leverage: "1", margin: "isolated" });
+  const add = setup({ api: openApi({ positions: [ok(isoHeld), ok(position({ size: "0.00066", leverage: "1", margin: "isolated" }))] }) });
+  assert.equal((await run(openMain, OPEN, add.deps)).status, "done");
+
+  const held = setup({ api: openApi({ positions: [ok(isoHeld)] }) });
+  const env = await run(openMain, [...OPEN, "--margin", "cross"], held.deps);
+  assert.equal(env.error.code, "MARGIN_MODE_HELD");
+  assert.equal(held.api.posts().length, 0);
+
+  const bad = setup();
+  assert.equal((await run(openMain, [...OPEN, "--margin", "portfolio"], bad.deps)).error.code, "BAD_ARGS");
+  assert.equal(bad.api.calls.length, 0);
+
+  const crossOnly = { ...instrument, margin_modes: ["cross"] };
+  const api = fakeApi([
+    { method: "GET", path: "/v1/instruments/BTC-PERP", reply: ok(crossOnly) },
+    { method: "GET", path: "/v1/orders", query: { client_order_id: CID }, reply: ok({ results: [] }) },
+    { method: "GET", path: "/v1/positions/BTC-PERP", reply: ok(zeroPosition("1")) },
+  ]);
+  const un = await run(openMain, [...OPEN, "--margin", "isolated"], setup({ api }).deps);
+  assert.equal(un.error.code, "MARGIN_MODE_UNSUPPORTED");
+  assert.equal(api.posts().length, 0);
+});
+
 test("10. account pending", async () => {
   const api = openApi({ lookup: accountPending });
   const env = await run(openMain, OPEN, setup({ api }).deps);
@@ -878,6 +928,24 @@ test("limit: would-fill refused; resting order placed with the documented body",
     client_order_id: cid,
     reduce_only: false,
   });
+});
+
+test("limit: a market left isolated refuses a plain limit; --margin with --reduce-only is bad args", async () => {
+  const cid = clientOrderId(KEY, "limit");
+  const api = fakeApi([
+    { method: "GET", path: "/v1/instruments/BTC-PERP", reply: ok(instrument) },
+    { method: "GET", path: "/v1/orders", query: { client_order_id: cid }, reply: ok({ results: [] }) },
+    { method: "GET", path: "/v1/tickers/BTC-PERP", reply: ok(ticker) },
+    { method: "GET", path: "/v1/positions/BTC-PERP", reply: ok(position({ size: "0", leverage: "1", margin: "isolated" })) },
+  ]);
+  const t = setup({ api });
+  const env = await run(limitMain, ["--market", "BTC", "--side", "long", "--price", "50000", "--usd", "20", "--idempotency-key", KEY], t.deps);
+  assert.equal(env.error.code, "MARGIN_MODE_SITE");
+  assert.match(env.error.hint, /acp site variational limit … --margin cross/);
+  assert.equal(api.posts().length, 0);
+  assert.equal(t.site.calls.length, 0);
+  const bad = await run(limitMain, ["--market", "BTC", "--side", "short", "--price", "70000", "--size", "0.001", "--reduce-only", "--margin", "cross", "--idempotency-key", KEY], setup().deps);
+  assert.equal(bad.error.code, "BAD_ARGS");
 });
 
 test("reverse: twice the size, the other way; lists TP/SL left", async () => {

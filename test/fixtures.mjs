@@ -32,7 +32,7 @@ export const account = {
 export const accountPending = { status: 409, body: { error_code: "account_pending", error_message: "Account is being set up." } };
 export const accountNotFound = { status: 404, body: { error_code: "account_not_found", error_message: "No account." } };
 
-export function position({ size = "0.000167", leverage = "50", entry = "59744.83" } = {}) {
+export function position({ size = "0.000167", leverage = "50", entry = "59744.83", margin = "cross" } = {}) {
   const open = size !== "0";
   return {
     symbol: "BTC-PERP",
@@ -41,8 +41,8 @@ export function position({ size = "0.000167", leverage = "50", entry = "59744.83
     mark_price: "60000",
     liquidation_price: open ? "40000" : null,
     leverage,
-    margin_mode: "cross",
-    isolated_margin: null,
+    margin_mode: margin,
+    isolated_margin: margin === "isolated" && open ? "2" : margin === "isolated" ? "0" : null,
     initial_margin: open ? "2" : "0",
     maintenance_margin: open ? "1" : "0",
     unrealized_pnl: "0",
