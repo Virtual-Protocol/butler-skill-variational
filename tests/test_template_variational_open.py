@@ -550,7 +550,7 @@ class VariationalOpenTest(unittest.TestCase):
         opens = calls(var, "open")
         self.assertEqual([c["key"] for c in opens], [k("open", 0), k("open", 0)])
         self.assertGreaterEqual(opens[1]["at"] - opens[0]["at"], 3600)
-        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertIn("browser_limit", [s for s, _ in fake.statuses])
         self.assertEqual(fake.fails, [])
 
         clock = Clock()

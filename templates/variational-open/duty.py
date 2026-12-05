@@ -188,10 +188,10 @@ def market_closed():
     bevo.status("market_closed", market=MARKET, next_at=at)
 
 
-def saving_sessions():
+def browser_limit():
     at = time.time() + WAIT_LONG_S
     put(wait_until=at)
-    bevo.status("saving_sessions", next_at=at)
+    bevo.status("browser_limit", next_at=at)
 
 
 def setup_failed(why):
@@ -278,7 +278,7 @@ def refused(pending, code, why):
     bevo.log("%s %s refused: %s" % (pending["action"], pending["key"], why))
     if code in WAIT_CODES:
         put(pending={**pending, "resend": True})
-        saving_sessions()
+        browser_limit()
     elif code in RETRY_CODES:
         put(pending={**pending, "resend": True})
         phase_status(pending["phase"])
@@ -313,7 +313,7 @@ def refused_for_good(kind, why):
 def soft_failure(answer):
     code = answer.get("code")
     if code in WAIT_CODES:
-        saving_sessions()
+        browser_limit()
         return True
     return code in RETRY_CODES
 
