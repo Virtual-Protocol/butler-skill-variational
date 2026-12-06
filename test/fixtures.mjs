@@ -133,22 +133,43 @@ export function fakeClock(start = T0) {
   return { now: () => t, sleep: async (ms) => { t += ms; }, startedAt: start, advance: (ms) => { t += ms; } };
 }
 
-export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false, walletScope = "main", approval = undefined } = {}) {
+function vaultError(code, message) {
+  return Object.assign(new Error(message), { name: "VaultError", code });
+}
+
+export function fakeSigner({ wallet = WALLET, item = undefined, raw = undefined, pending = false, isDev = false, walletScope = "main", approval = undefined, pinned = null } = {}) {
   const store = new Map();
   const name = `variational.${wallet.toLowerCase()}`;
   if (raw !== undefined) store.set(name, raw);
   else if (item !== undefined) store.set(name, JSON.stringify({ api_key: item }));
   const saves = [];
+  const reads = [];
+  const pin = pinned === null ? null : { walletId: "wal_pinned", address: pinned };
   return {
     SESSION_WALLET_DEFAULT: true,
     isDev,
     store,
     saves,
+    reads,
     name,
-    mainSigner: async () => ({ address: wallet, walletScope, approval }),
+    pinnedWallet: () => (pin === null ? null : { ...pin }),
+    mainSigner: async () => {
+      if (pin !== null) {
+        throw Object.assign(new Error(`a wallet signature is refused here: this command signs only with the duty wallet ${pin.address}'s agent key`), {
+          name: "SignerError",
+          code: "venue_wallet_signature_refused",
+        });
+      }
+      return { address: wallet, walletScope, approval };
+    },
     venueCredentialName: (label, w) => `${label}.${String(w).toLowerCase()}`,
-    getSecret: async (n) => (store.has(n) ? { status: "ok", value: store.get(n), etag: "e1" } : { status: pending ? "pending" : "not_found" }),
+    getSecret: async (n) => {
+      reads.push(n);
+      if (pin !== null && n !== `variational.${pin.address.toLowerCase()}`) throw vaultError("forbidden", `reading ${n} is refused`);
+      return store.has(n) ? { status: "ok", value: store.get(n), etag: "e1" } : { status: pending ? "pending" : "not_found" };
+    },
     updateSecret: async (n, fn, opts) => {
+      if (pin !== null) throw vaultError("forbidden", "updating a vault item is refused");
       const prev = store.has(n) ? store.get(n) : null;
       const next = await fn(prev);
       if (next === null) {

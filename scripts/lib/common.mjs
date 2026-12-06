@@ -196,7 +196,17 @@ export function checkSigner(mod) {
   return mod;
 }
 
-export async function resolveWallet(signerMod, { idempotencyKey, deadline } = {}) {
+export async function resolveWallet(signerMod, { idempotencyKey, deadline, allowPinned = false } = {}) {
+  if (allowPinned === true && typeof signerMod.pinnedWallet === "function") {
+    const pin = await signerMod.pinnedWallet();
+    if (pin) {
+      const address = typeof pin.address === "string" ? pin.address.toLowerCase() : "";
+      if (!/^0x[0-9a-f]{40}$/.test(address)) {
+        throw new SkillError("SIGNER_NOT_CONFIGURED", "The signer named no wallet.");
+      }
+      return { address, walletScope: "duty", approval: null };
+    }
+  }
   const opts = {};
   if (idempotencyKey) opts.idempotencyKey = idempotencyKey;
   if (Number.isFinite(deadline)) opts.deadline = deadline;

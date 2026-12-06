@@ -44,17 +44,81 @@ def facts(withdrawable="12.5 USDC", fee="0.1 USDC per deposit or withdrawal", ac
     return {"idempotencyKey": "read-key", "status": "done", "ok": True, "facts": data}
 
 
+NO_JSON = object()
+NO_KEY = {"ok": True, "status": "no_key", "data": {"wallet": ADDRESS, "vaultState": "not_found"}, "error": None}
+
+
+def api_position(market="ETH", side="long", margin=10.0, pnl=1.5):
+    return {
+        "symbol": market + "-PERP",
+        "market": market,
+        "side": side,
+        "size": "0.01" if side == "long" else "-0.01",
+        "marginMode": "cross",
+        "marginUsd": margin,
+        "unrealizedPnl": pnl,
+    }
+
+
+def api_order(order_id="o1", market="ETH", kind="limit"):
+    return {
+        "orderId": order_id,
+        "symbol": market + "-PERP",
+        "market": market,
+        "type": kind,
+        "side": "buy",
+        "reduceOnly": False,
+        "status": "open",
+    }
+
+
+def api_done(equity=49.88, positions=(), orders=(), env="prod"):
+    data = {
+        "wallet": ADDRESS,
+        "env": env,
+        "equity": equity,
+        "positions": list(positions),
+        "orders": list(orders),
+        "complete": True,
+    }
+    return {"ok": True, "status": "done", "data": data, "error": None}
+
+
+def api_error(code):
+    return {"ok": False, "status": "error", "data": None, "error": {"code": code, "message": code, "hint": None}}
+
+
+def node_done(status="done"):
+    return {"ok": True, "status": status, "data": {}, "error": None}
+
+
 class Fake:
-    def __init__(self, platforms=None, duties=None, statuses=None, account=None, steps=None):
+    def __init__(self, platforms=None, duties=None, statuses=None, account=None, steps=None, api=None, api_steps=None):
         self.platforms = [] if platforms is None else platforms
         self.duties = [] if duties is None else duties
         self.statuses = statuses or {}
         self.account = account if account is not None else facts()
         self.steps = steps or {}
+        self.api = NO_KEY if api is None else api
+        self.api_steps = api_steps or {}
         self.calls = []
+
+    def node(self, argv):
+        script = os.path.basename(argv[1])
+        if script == "venue_read.mjs":
+            answer = self.api
+        else:
+            answer = self.api_steps.get(script, node_done())
+            if isinstance(answer, dict) and "ok" not in answer:
+                answer = answer.get(argv[argv.index("--market") + 1] if "--market" in argv else "all", node_done())
+        if answer is NO_JSON:
+            return False, "not json"
+        return answer.get("ok") is True, json.dumps(answer)
 
     def __call__(self, argv, env, timeout):
         self.calls.append(list(argv))
+        if argv[0] == "node":
+            return self.node(argv)
         if argv[:3] == ["bevo-read", "get", "/platform-balances"]:
             return True, json.dumps({"platforms": self.platforms})
         if argv[:3] == ["bevo-read", "get", "/duties"]:
@@ -73,6 +137,15 @@ class Fake:
 
     def money_steps(self):
         return [c[3] for c in self.calls if c[:3] == ["acp", "site", "variational"] and c[3] != "account"]
+
+    def node_steps(self):
+        return [c[1:] for c in self.calls if c[0] == "node" and os.path.basename(c[1]) != "venue_read.mjs"]
+
+    def row_reads(self):
+        return [c for c in self.calls if c[:3] == ["bevo-read", "get", "/platform-balances"]]
+
+    def browser_reads(self):
+        return [c for c in self.calls if c[:4] == ["acp", "site", "variational", "account"]]
 
 
 class Base(unittest.TestCase):
@@ -405,6 +478,230 @@ class WithdrawTests(Base):
         self.check_withdraw_shape(out, "all")
         self.assertEqual(len(out["pending"]), 1)
         self.assertEqual(venue.load_state(WALLET)["step"], "read")
+
+
+class ApiPrecheckTests(Base):
+    def test_key_with_no_row_reads_the_live_equity(self):
+        fake = Fake(api=api_done(equity=49.88))
+        out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+        self.check_precheck_shape(out)
+        self.assertTrue(out["readable"])
+        self.assertEqual((out["freeUsd"], out["positions"], out["orders"], out["held"]), (49.88, [], [], []))
+        self.assertEqual(fake.row_reads(), [])
+        read = [c for c in fake.calls if c[0] == "node"]
+        self.assertEqual(read, [["node", os.path.join(v.SCRIPT_DIR, "venue_read.mjs"), "--address", ADDRESS]])
+        self.assertTrue(os.path.isabs(read[0][1]))
+
+    def test_api_position_and_order_are_listed(self):
+        fake = Fake(api=api_done(equity=60.0, positions=[api_position()], orders=[api_order()]))
+        out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+        self.check_precheck_shape(out)
+        self.assertTrue(out["readable"])
+        self.assertEqual(out["positions"], [{"key": "pos:ETH", "title": "ETH long", "valueUsd": 11.5, "closable": True}])
+        self.assertEqual(out["orders"], [{"key": "order:o1", "title": "ETH limit order", "reservedUsd": None}])
+        self.assertEqual(out["freeUsd"], 48.5)
+
+    def test_api_cash_in_the_minimum_band_is_held(self):
+        out = v.precheck(self.venue(Fake(api=api_done(equity=1.2))), WALLET, ADDRESS)
+        self.assertEqual(out["freeUsd"], 0)
+        self.assertEqual(out["held"][0]["valueUsd"], 1.2)
+
+    def test_every_api_failure_is_unreadable_even_with_an_empty_row(self):
+        class BadExit(Fake):
+            def node(self, argv):
+                return False, json.dumps(NO_KEY)
+
+        incomplete = api_done()
+        incomplete["data"]["complete"] = False
+        text_equity = api_done()
+        text_equity["data"]["equity"] = "49.88"
+        cases = [(code, Fake(api=api_error(code))) for code in (
+            "VENUE_DOWN", "KEY_EXPIRED", "KEY_INVALID", "ACCOUNT_PENDING", "NO_ACCOUNT",
+            "VAULT_PENDING", "VAULT_UNAVAILABLE", "READ_INCOMPLETE", "WALLET_MISMATCH",
+        )]
+        cases.append(("no answer", Fake(api=NO_JSON)))
+        cases.append(("no answer", BadExit()))
+        cases.append(("UNEXPECTED", Fake(api=incomplete)))
+        cases.append(("UNEXPECTED", Fake(api=text_equity)))
+        for code, fake in cases:
+            with self.subTest(code=code, fake=type(fake).__name__):
+                fake.platforms = [row(equity=0, value=0)]
+                out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+                self.check_precheck_shape(out)
+                self.assertFalse(out["readable"])
+                self.assertEqual(out["reason"], v.api_reason(code))
+                self.assertEqual(fake.row_reads(), [])
+
+    def test_prod_key_ignores_a_stale_empty_row(self):
+        fake = Fake(platforms=[row(equity=0, value=0)], api=api_done(equity=20.0, positions=[api_position()]))
+        out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+        self.assertTrue(out["readable"])
+        self.assertEqual([p["key"] for p in out["positions"]], ["pos:ETH"])
+        self.assertEqual(fake.row_reads(), [])
+
+    def test_testnet_key_with_a_row_is_unreadable(self):
+        fake = Fake(platforms=[row(equity=0, value=0)], api=api_done(env="testnet"))
+        out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+        self.assertFalse(out["readable"])
+        self.assertEqual(len(fake.row_reads()), 1)
+        clean = Fake(api=api_done(env="testnet"))
+        out = v.precheck(self.venue(clean), WALLET, ADDRESS)
+        self.assertTrue(out["readable"])
+        self.assertEqual(out["freeUsd"], 49.88)
+        down = Fake(api=api_done(env="testnet"))
+        down.platforms = None
+        out = v.precheck(self.venue(down), WALLET, ADDRESS)
+        self.assertFalse(out["readable"])
+
+    def test_unconfirmed_withdraw_settles_only_when_the_api_is_flat(self):
+        for equity, positions, readable in ((0.0, [], True), (5.0, [], False), (0.0, [api_position()], False)):
+            with self.subTest(equity=equity, positions=len(positions)):
+                venue = self.venue(Fake(statuses={"k1": "unknown"}, api=api_done(equity=equity, positions=positions)))
+                venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+                out = v.precheck(venue, WALLET, ADDRESS)
+                self.assertEqual(out["readable"], readable)
+                if not readable:
+                    self.assertEqual(out["reason"], "withdrawal unconfirmed")
+
+
+class ApiWithdrawTests(Base):
+    def script(self, name):
+        return os.path.join(v.SCRIPT_DIR, name)
+
+    def test_all_cancels_then_closes_through_the_key_and_withdraws_nothing(self):
+        fake = Fake(
+            platforms=[row(equity=0, value=0)],
+            api=api_done(equity=60.0, positions=[api_position("ETH"), api_position("BTC", side="short")], orders=[api_order()]),
+        )
+        venue = self.venue(fake, env=PINNED)
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(out, "all")
+        self.assertEqual(
+            fake.node_steps(),
+            [
+                [self.script("cancel.mjs"), "--all", "--idempotency-key", v.step_key(venue, WALLET, "cancel", "all")],
+                [self.script("close.mjs"), "--market", "ETH", "--idempotency-key", v.step_key(venue, WALLET, "close", "ETH")],
+                [self.script("close.mjs"), "--market", "BTC", "--idempotency-key", v.step_key(venue, WALLET, "close", "BTC")],
+            ],
+        )
+        self.assertEqual([m["key"] for m in out["moved"]], ["orders:all", "pos:ETH", "pos:BTC"])
+        self.assertEqual(fake.money_steps(), [])
+        self.assertEqual(fake.browser_reads(), [])
+        self.assertEqual(fake.row_reads(), [])
+        self.assertIsNone(venue.load_state(WALLET))
+
+    def test_flat_account_withdraws_the_browser_amount_without_the_row(self):
+        fake = Fake(api=api_done(equity=12.6), account=facts(withdrawable="12.509 USDC"))
+        out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(out, "all")
+        self.assertEqual(fake.money_steps(), ["withdraw"])
+        call = [c for c in fake.calls if c[3:4] == ["withdraw"]][0]
+        self.assertEqual(call[call.index("--amount") + 1], "12.50")
+        self.assertEqual(out["moved"][0]["valueUsd"], 12.5)
+        self.assertEqual(fake.row_reads(), [])
+        self.assertEqual(fake.node_steps(), [])
+
+    def test_cash_mode_keeps_positions_and_files_no_api_step(self):
+        fake = Fake(api=api_done(equity=60.0, positions=[api_position()], orders=[api_order()]))
+        out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "cash")
+        self.check_withdraw_shape(out, "cash")
+        self.assertEqual(fake.node_steps(), [])
+        self.assertEqual(fake.money_steps(), ["withdraw"])
+        self.assertEqual([k["reason"] for k in out["kept"]], ["position_kept", "position_kept"])
+
+    def run_close(self, answer, positions=None):
+        fake = Fake(api=api_done(equity=60.0, positions=positions or [api_position()]), api_steps={"close.mjs": answer})
+        venue = self.venue(fake, env=PINNED)
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(out, "all")
+        self.assertEqual(fake.browser_reads(), [])
+        self.assertNotIn("withdraw", fake.money_steps())
+        return fake, out, venue
+
+    def test_close_outcomes(self):
+        fake, out, _ = self.run_close(api_error("NO_POSITION"))
+        self.assertEqual((out["moved"], out["pending"], out["kept"]), ([], [], []))
+        fake, out, _ = self.run_close(api_error("MARKET_CLOSED"))
+        self.assertEqual([k["reason"] for k in out["kept"]], ["not_closable"])
+        fake, out, _ = self.run_close(api_error("SIZE_TOO_SMALL"))
+        self.assertEqual([k["reason"] for k in out["kept"]], ["close_failed"])
+        fake, out, _ = self.run_close(node_done("submitted"))
+        self.assertEqual([p["key"] for p in out["pending"]], ["pos:ETH"])
+        for answer in (api_error("ORDER_UNKNOWN"), api_error("RATE_LIMITED"), api_error("VENUE_DOWN"), NO_JSON):
+            with self.subTest(answer=answer):
+                fake, out, _ = self.run_close(
+                    {"ETH": answer, "BTC": node_done()}, positions=[api_position("ETH"), api_position("BTC")]
+                )
+                self.assertEqual([p["key"] for p in out["pending"]], ["pos:ETH"])
+                self.assertEqual([s[2] for s in fake.node_steps()], ["ETH"])
+                self.assertEqual(fake.money_steps(), [])
+        for code in ("API_MARKET_UNSUPPORTED", "KEY_SCOPE_READ"):
+            with self.subTest(code=code):
+                fake, out, venue = self.run_close(api_error(code))
+                self.assertEqual(fake.money_steps(), ["close"])
+                self.assertEqual(out["moved"][0]["key"], "pos:ETH")
+                self.assertEqual(venue.load_state(WALLET)["step"], "close")
+
+    def test_cancel_unknown_is_pending_and_nothing_closes(self):
+        for answer in (api_error("ORDER_UNKNOWN"), NO_JSON):
+            with self.subTest(answer=answer):
+                fake = Fake(
+                    api=api_done(equity=60.0, positions=[api_position()], orders=[api_order()]),
+                    api_steps={"cancel.mjs": answer},
+                )
+                out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+                self.check_withdraw_shape(out, "all")
+                self.assertEqual([p["key"] for p in out["pending"]], ["orders:all"])
+                self.assertEqual([os.path.basename(s[0]) for s in fake.node_steps()], ["cancel.mjs"])
+        fake = Fake(api=api_done(equity=60.0, positions=[api_position()], orders=[api_order()]), api_steps={"cancel.mjs": api_error("API_REFUSED")})
+        out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+        self.assertEqual([k["reason"] for k in out["kept"]], ["close_failed"])
+        self.assertEqual([os.path.basename(s[0]) for s in fake.node_steps()], ["cancel.mjs", "close.mjs"])
+
+    def test_api_read_failure_files_nothing(self):
+        for answer in (api_error("VENUE_DOWN"), api_error("VAULT_PENDING"), NO_JSON):
+            with self.subTest(answer=answer):
+                fake = Fake(platforms=[row([], [])], api=answer)
+                out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+                self.check_withdraw_shape(out, "all")
+                self.assertEqual(out["kept"], [v.kept_row("account", "Variational account", 0, "unreadable")])
+                self.assertEqual((fake.money_steps(), fake.node_steps(), fake.browser_reads()), ([], [], []))
+
+    def test_unconfirmed_withdraw_follows_the_api(self):
+        for equity, flat in ((0.0, True), (3.0, False)):
+            with self.subTest(equity=equity):
+                fake = Fake(statuses={"k1": "unknown"}, api=api_done(equity=equity))
+                venue = self.venue(fake, env=PINNED)
+                venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+                out = v.withdraw(venue, WALLET, ADDRESS, "all")
+                self.check_withdraw_shape(out, "all")
+                self.assertEqual(fake.money_steps(), [])
+                if flat:
+                    self.assertEqual((out["moved"], out["pending"], out["kept"]), ([], [], []))
+                    self.assertIsNone(venue.load_state(WALLET))
+                else:
+                    self.assertEqual(out["kept"][0]["reason"], "unreadable")
+                    self.assertIsNotNone(venue.load_state(WALLET))
+
+    def test_testnet_key_beside_a_row_files_nothing(self):
+        fake = Fake(platforms=[row([], [])], api=api_done(env="testnet", positions=[api_position()]))
+        out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+        self.assertEqual(out["kept"][0]["reason"], "unreadable")
+        self.assertEqual((fake.money_steps(), fake.node_steps()), ([], []))
+
+    def test_long_wallet_ids_keep_keys_within_120_chars(self):
+        long_id = "w" * 80
+        fake = Fake(api=api_done(equity=60.0, positions=[api_position("ABCDEFGHIJKLMNOPQRST")], orders=[api_order()]))
+        venue = self.venue(fake, env={"BEVO_SIGNER_WALLET_ID": long_id, "BEVO_SIGNER_ADDRESS": ADDRESS})
+        v.withdraw(venue, long_id, ADDRESS, "all")
+        keys = [s[s.index("--idempotency-key") + 1] for s in fake.node_steps()]
+        self.assertEqual(len(keys), 2)
+        for key in keys:
+            self.assertLessEqual(len(key), 120)
+            self.assertRegex(key, r"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,119}$")
+        self.assertGreater(len(v.step_key(venue, long_id, "close", "ABCDEFGHIJKLMNOPQRST")), 120)
+        self.assertNotIn(long_id, keys[1])
+        self.assertEqual(keys, [v.api_step_key(venue, long_id, "cancel", "all"), v.api_step_key(venue, long_id, "close", "ABCDEFGHIJKLMNOPQRST")])
 
 
 class ArgsTests(Base):

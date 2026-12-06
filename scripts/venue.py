@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -24,6 +25,12 @@ BUCKET_S = 600
 READ_FRESH_S = 600
 STATE_TTL_S = 1200
 FEE_MARGIN_USD = 0.5
+API_STEP_LEFT_S = 30
+KEY_MAX = 120
+MARKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+API_RETRY_CODES = ("ORDER_UNKNOWN", "RATE_LIMITED", "VENUE_DOWN")
+API_TO_BROWSER = ("API_MARKET_UNSUPPORTED", "KEY_SCOPE_READ")
 
 
 def real_run(argv, env, timeout):
@@ -288,6 +295,96 @@ def teardown_stale(venue, row):
     return False, False
 
 
+def node_call(venue, script, args):
+    ok, body = venue.call(["node", os.path.join(SCRIPT_DIR, script)] + list(args))
+    if not isinstance(body, dict):
+        return None, None, None
+    error = body.get("error")
+    code = error.get("code") if isinstance(error, dict) else None
+    if body.get("ok") is True and ok:
+        return True, body.get("status"), body
+    if body.get("ok") is False:
+        return False, code if isinstance(code, str) else None, body
+    return None, None, body
+
+
+def api_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value == value and abs(value) != float("inf") else None
+
+
+def api_data(data):
+    if not isinstance(data, dict) or data.get("complete") is not True:
+        return None
+    if data.get("env") not in ("prod", "testnet"):
+        return None
+    equity = api_number(data.get("equity"))
+    positions = data.get("positions")
+    orders = data.get("orders")
+    if equity is None or not isinstance(positions, list) or not isinstance(orders, list):
+        return None
+    for p in positions:
+        if not isinstance(p, dict) or not isinstance(p.get("market"), str) or not MARKET_RE.match(p["market"]):
+            return None
+        if p.get("side") not in ("long", "short"):
+            return None
+    for o in orders:
+        if not isinstance(o, dict) or not isinstance(o.get("orderId"), str) or not o["orderId"]:
+            return None
+        if not isinstance(o.get("market"), str):
+            return None
+    return {"env": data["env"], "equity": equity, "positions": positions, "orders": orders}
+
+
+def api_read(venue, address):
+    ok, status, body = node_call(venue, "venue_read.mjs", ["--address", address])
+    if ok is True and status == "no_key":
+        return "no_key", None
+    if ok is True and status == "done":
+        data = api_data(body.get("data"))
+        if data is not None:
+            return "done", data
+        return "failed", "UNEXPECTED"
+    if ok is False and status:
+        return "failed", status
+    return "failed", "no answer"
+
+
+def api_reason(code):
+    return "the Variational account could not be read with its trading key (%s)" % code
+
+
+def api_detail(data):
+    return {
+        "kind": "perp",
+        "equityUsd": data["equity"],
+        "positions": [
+            {"market": p["market"], "side": p["side"], "marginUsd": p.get("marginUsd"), "pnlUsd": p.get("unrealizedPnl")}
+            for p in data["positions"]
+        ],
+        "orders": [
+            {"orderId": o["orderId"], "market": o["market"], "type": o.get("type"), "marginUsd": None}
+            for o in data["orders"]
+        ],
+    }
+
+
+def api_flat(data):
+    return not data["positions"] and not data["orders"] and data["equity"] < EMPTY_USD
+
+
+def testnet_row_guard(venue, address, data):
+    if data["env"] == "prod":
+        return None
+    found, row = find_row(venue, address)
+    if not found:
+        return "the platform balances could not be read"
+    if row is not None:
+        return "a second Variational account sits beside the testnet trading key"
+    return None
+
+
 def settled_empty(row, state):
     if row is None:
         return False
@@ -300,9 +397,40 @@ def settled_empty(row, state):
     return updated is not None and updated > (num(state.get("filedAt")) or 0)
 
 
+def held_cash(venue, wallet_id, free, held):
+    if EMPTY_USD <= free < min_cash(venue.load_fee(wallet_id)):
+        held.append(
+            {
+                "key": "cash",
+                "title": "Variational cash, below the withdrawal minimum",
+                "valueUsd": round(free, 2),
+            }
+        )
+        return 0.0
+    return free
+
+
+def api_precheck(venue, wallet_id, address, data):
+    guard = testnet_row_guard(venue, address, data)
+    if guard:
+        return unreadable(guard)
+    detail = api_detail(data)
+    held = []
+    positions = position_rows(detail)
+    orders = order_rows(detail)
+    free = held_cash(venue, wallet_id, free_cash(detail, data["equity"]), held)
+    flat = api_flat(data)
+    return finish_precheck(venue, wallet_id, lambda state: flat, free, 0.0, positions, orders, held)
+
+
 def precheck(venue, wallet_id, address):
     if not EVM_RE.match(address):
         return precheck_out()
+    outcome, api = api_read(venue, address)
+    if outcome == "failed":
+        return unreadable(api_reason(api))
+    if outcome == "done":
+        return api_precheck(venue, wallet_id, address, api)
     found, row = find_row(venue, address)
     if not found:
         return unreadable("the platform balances could not be read")
@@ -323,16 +451,7 @@ def precheck(venue, wallet_id, address):
                 return unreadable("the account's orders could not be read")
             positions = position_rows(detail)
             orders = order_rows(detail)
-            free = free_cash(detail, value)
-            if EMPTY_USD <= free < min_cash(venue.load_fee(wallet_id)):
-                held.append(
-                    {
-                        "key": "cash",
-                        "title": "Variational cash, below the withdrawal minimum",
-                        "valueUsd": round(free, 2),
-                    }
-                )
-                free = 0.0
+            free = held_cash(venue, wallet_id, free_cash(detail, value), held)
         failed, stale = teardown_stale(venue, row)
         if failed is None:
             return unreadable("the duty list could not be read")
@@ -345,6 +464,12 @@ def precheck(venue, wallet_id, address):
                     "closable": True,
                 }
             )
+    return finish_precheck(
+        venue, wallet_id, lambda state: settled_empty(row, state), free, transit, positions, orders, held
+    )
+
+
+def finish_precheck(venue, wallet_id, settled, free, transit, positions, orders, held):
     state = venue.load_state(wallet_id)
     status = None
     if state:
@@ -362,7 +487,7 @@ def precheck(venue, wallet_id, address):
                     {"key": "inflight:" + step, "title": "Variational %s in progress" % step, "reservedUsd": None}
                 )
         elif step == "withdraw" and status != "done" and status not in ("not_done", "failed", "rejected", "not_found"):
-            if not settled_empty(row, state):
+            if not settled(state):
                 return unreadable("withdrawal unconfirmed")
     return precheck_out(free=free, transit=transit, positions=positions, orders=orders, held=held)
 
@@ -471,6 +596,11 @@ def withdraw(venue, wallet_id, address, mode):
             )
         if state.get("step") == "withdraw" and status == "unknown":
             unconfirmed = money(state.get("amountUsd")) or 0
+    api_outcome, api = api_read(venue, address)
+    if api_outcome == "failed":
+        return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
+    if api_outcome == "done":
+        return api_withdraw(venue, wallet_id, address, mode, api, state, unconfirmed)
     outcome, account = read_account(venue, wallet_id, state)
     if outcome == "pending":
         return withdraw_out(mode, pending=[pending_row("account", "Variational account read", 0)])
@@ -555,6 +685,10 @@ def withdraw(venue, wallet_id, address, mode):
             reason = "not_closable" if closed_market(body) else "close_failed"
             kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, reason))
 
+    return withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept)
+
+
+def withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept):
     if withdrawable is None or fee is None:
         if withdrawable is None or withdrawable >= MIN_CASH_USD:
             kept.append(kept_row("cash", "Variational cash", money(withdrawable) or 0, "unreadable"))
@@ -578,6 +712,115 @@ def withdraw(venue, wallet_id, address, mode):
         kept.append(kept_row("cash", "Variational cash", amount, "unreadable"))
     else:
         pending.append(pending_row("cash", "Variational withdrawal", amount))
+    return withdraw_out(mode, moved, pending, kept)
+
+
+def api_step_key(venue, wallet_id, step, market=None):
+    key = step_key(venue, wallet_id, step, market)
+    if len(key) <= KEY_MAX:
+        return key
+    short = hashlib.sha256(wallet_id.encode("utf-8")).hexdigest()[:16]
+    return step_key(venue, short, step, market)
+
+
+def browser_cash(venue, wallet_id, mode, state, moved, pending, kept):
+    outcome, account = read_account(venue, wallet_id, state)
+    if outcome == "pending":
+        pending.append(pending_row("account", "Variational account read", 0))
+        return withdraw_out(mode, moved, pending, kept)
+    if outcome != "done":
+        kept.append(kept_row("account", "Variational account", 0, "unreadable"))
+        return withdraw_out(mode, moved, pending, kept)
+    facts = account.get("facts")
+    if isinstance(facts, dict) and str(facts.get("Account", "")).strip().lower() == "none yet":
+        return withdraw_out(mode, moved, pending, kept)
+    withdrawable = fact_number(facts, "Withdrawable")
+    fee = fact_number(facts, "Transfer fee")
+    if fee is not None and fee >= 0:
+        venue.save_fee(wallet_id, fee)
+    return withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept)
+
+
+def browser_close(venue, wallet_id, market):
+    return file_step(
+        venue,
+        wallet_id,
+        "close",
+        ["acp", "site", "variational", "close", "--market", market],
+        step_key(venue, wallet_id, "close", market),
+        market,
+    )
+
+
+def api_withdraw(venue, wallet_id, address, mode, data, state, unconfirmed):
+    if testnet_row_guard(venue, address, data):
+        return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
+    if unconfirmed is not None:
+        if api_flat(data):
+            venue.clear_state(wallet_id)
+            return withdraw_out(mode)
+        return withdraw_out(mode, kept=[kept_row("cash", "Variational withdrawal", unconfirmed, "unreadable")])
+    detail = api_detail(data)
+    positions = position_rows(detail)
+    orders = order_rows(detail)
+    moved, pending, kept = [], [], []
+    if mode == "cash":
+        for p in positions:
+            kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, "position_kept"))
+        for o in orders:
+            kept.append(kept_row(o["key"], o["title"], o["reservedUsd"] or 0, "position_kept"))
+        return browser_cash(venue, wallet_id, mode, state, moved, pending, kept)
+    if not positions and not orders:
+        return browser_cash(venue, wallet_id, mode, state, moved, pending, kept)
+    if orders:
+        title = "Variational orders"
+        if venue.left() < API_STEP_LEFT_S:
+            pending.append(pending_row("orders:all", title, 0))
+            return withdraw_out(mode, moved, pending, kept)
+        ok, code, _ = node_call(
+            venue, "cancel.mjs", ["--all", "--idempotency-key", api_step_key(venue, wallet_id, "cancel", "all")]
+        )
+        if ok is True and code == "done":
+            moved.append(moved_row("orders:all", title, 0))
+        elif ok is False and code not in API_RETRY_CODES:
+            kept.append(kept_row("orders:all", title, 0, "close_failed"))
+        else:
+            pending.append(pending_row("orders:all", title, 0))
+            return withdraw_out(mode, moved, pending, kept)
+    for p in positions:
+        market = p["key"][4:]
+        value = p["valueUsd"] or 0
+        if venue.left() < API_STEP_LEFT_S:
+            pending.append(pending_row(p["key"], p["title"], value))
+            return withdraw_out(mode, moved, pending, kept)
+        ok, code, _ = node_call(
+            venue,
+            "close.mjs",
+            ["--market", market, "--idempotency-key", api_step_key(venue, wallet_id, "close", market)],
+        )
+        if ok is True and code == "done":
+            moved.append(moved_row(p["key"], p["title"], value))
+        elif ok is True and code == "submitted":
+            pending.append(pending_row(p["key"], p["title"], value))
+        elif ok is False and code == "NO_POSITION":
+            continue
+        elif ok is False and code == "MARKET_CLOSED":
+            kept.append(kept_row(p["key"], p["title"], value, "not_closable"))
+        elif ok is False and code in API_TO_BROWSER:
+            result, body = browser_close(venue, wallet_id, market)
+            if result == "done":
+                moved.append(moved_row(p["key"], p["title"], value))
+                return withdraw_out(mode, moved, pending, kept)
+            if result in ("pending", "unknown"):
+                pending.append(pending_row(p["key"], p["title"], value))
+                return withdraw_out(mode, moved, pending, kept)
+            reason = "not_closable" if closed_market(body) else "close_failed"
+            kept.append(kept_row(p["key"], p["title"], value, reason))
+        elif ok is False and code not in API_RETRY_CODES:
+            kept.append(kept_row(p["key"], p["title"], value, "close_failed"))
+        else:
+            pending.append(pending_row(p["key"], p["title"], value))
+            return withdraw_out(mode, moved, pending, kept)
     return withdraw_out(mode, moved, pending, kept)
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.3
+
+- Deleting a duty now reads its Variational account through the duty wallet's trading key
+  (`scripts/venue_read.mjs`), when it has one. Before, it read only the server's balance row,
+  which a key-only account does not have, so the money there was missed.
+- With a key, the delete cancels and closes through the key (`cancel.mjs --all`, `close.mjs`).
+  The withdraw is still the `acp site` card, and runs only once the key read shows no position
+  and no order.
+- If the key read fails, the delete waits. It never falls back to the balance row.
+- Under the delete's wallet pin, only reads, `close` and `cancel` run. `open`, `limit`,
+  `reverse`, `tpsl`, `leverage` and the key scripts are still refused.
+
 ## 3.0.2
 
 - In a duty, key_create.mjs and key_revoke.mjs follow the trade rules before touching the

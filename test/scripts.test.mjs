@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
 import { envelopeFromError, clientOrderId } from "../scripts/lib/common.mjs";
 import { openMain, closeMain, limitMain, tpslMain, cancelMain, leverageMain, reverseMain } from "../scripts/lib/trade.mjs";
-import { statusMain, accountMain, saveKeyMain } from "../scripts/lib/read.mjs";
+import { statusMain, accountMain, saveKeyMain, venueReadMain } from "../scripts/lib/read.mjs";
 import { keyCreateMain, keyRevokeMain } from "../scripts/lib/keys.mjs";
 import {
   KEY,
@@ -1001,4 +1001,145 @@ test("leverage script reports the ledger data", async () => {
   assert.equal(env.data.env, "testnet");
   assert.equal(api.posts().length, 0);
   assert.equal((await run(leverageMain, ["--market", "BTC", "--leverage", "6", "--idempotency-key", KEY], setup().deps)).error.code, "BAD_ARGS");
+});
+
+const readApi = (over = {}) =>
+  fakeApi([
+    { method: "GET", path: "/v1/account", reply: over.account ?? ok(account) },
+    {
+      method: "GET",
+      path: "/v1/positions",
+      reply: over.positions ?? ok({ results: [position(), zeroPosition("5"), { ...position({ size: "-0.0002", margin: "isolated" }), symbol: "ETH-PERP", isolated_margin: "3", unrealized_pnl: "-0.5" }] }),
+    },
+    { method: "GET", path: "/v1/orders", reply: over.orders ?? ok({ results: [limitOrder()] }) },
+  ]);
+const VR = ["--address", WALLET];
+
+test("venue_read: the key read for a teardown; anything short of a whole answer is an error, never no_key", async () => {
+  const good = readApi();
+  const signer = fakeSigner({ item: keyItem() });
+  const done = await run(venueReadMain, VR, depsFor({ signer, api: good }));
+  assert.equal(done.ok, true);
+  assert.equal(done.status, "done");
+  assert.deepEqual(done.data, {
+    wallet: WALLET,
+    env: "testnet",
+    equity: 4999.893466,
+    positions: [
+      { symbol: "BTC-PERP", market: "BTC", side: "long", size: "0.000167", marginMode: "cross", marginUsd: 2, unrealizedPnl: 0 },
+      { symbol: "ETH-PERP", market: "ETH", side: "short", size: "-0.0002", marginMode: "isolated", marginUsd: 3, unrealizedPnl: -0.5 },
+    ],
+    orders: [{ orderId: limitOrder().order_id, symbol: "BTC-PERP", market: "BTC", type: "limit", side: "buy", reduceOnly: false, status: "open" }],
+    complete: true,
+  });
+  assert.deepEqual(good.calls.map((c) => `${c.method} ${c.pq}`), ["GET /v1/account", "GET /v1/positions", "GET /v1/orders"]);
+  assert.equal(JSON.stringify(done).toLowerCase().includes(SEED.slice(2)), false);
+  assert.equal(JSON.stringify(done).includes(PUBLIC), false);
+
+  for (const [label, s] of [
+    ["missing item", fakeSigner()],
+    ["no api_key", fakeSigner({ raw: JSON.stringify({ agent_key: { address: "x" }, pending_key: pendingItem() }) })],
+    ["null api_key", fakeSigner({ raw: JSON.stringify({ api_key: null }) })],
+  ]) {
+    const api = readApi();
+    const env = await run(venueReadMain, VR, depsFor({ signer: s, api }));
+    assert.equal(env.status, "no_key", label);
+    assert.equal(env.ok, true, label);
+    assert.deepEqual(env.data, { wallet: WALLET, vaultState: "not_found" }, label);
+    assert.equal(api.calls.length, 0, label);
+  }
+  const noVault = fakeSigner();
+  noVault.getSecret = async () => {
+    throw Object.assign(new Error("no vault"), { name: "VaultError", code: "no_vault" });
+  };
+  const nv = await run(venueReadMain, VR, depsFor({ signer: noVault, api: readApi() }));
+  assert.equal(nv.status, "no_key");
+  assert.equal(nv.data.vaultState, "no_vault");
+
+  const odd = (getSecret) => Object.assign(fakeSigner(), { getSecret });
+  for (const [label, s, code, api = readApi()] of [
+    ["vault pending", fakeSigner({ pending: true }), "VAULT_PENDING"],
+    ["vault down", odd(async () => { throw Object.assign(new Error("down"), { name: "VaultError", code: "unavailable" }); }), "VAULT_UNAVAILABLE"],
+    ["vault odd status", odd(async () => ({ status: "error" })), "VAULT_UNAVAILABLE"],
+    ["item not json", fakeSigner({ raw: "not json" }), "KEY_INVALID"],
+    ["item not an object", fakeSigner({ raw: "[]" }), "KEY_INVALID"],
+    ["expired key", fakeSigner({ item: keyItem({ days: -1 }) }), "KEY_EXPIRED"],
+    ["account pending", fakeSigner({ item: keyItem() }), "ACCOUNT_PENDING", readApi({ account: accountPending })],
+    ["no account", fakeSigner({ item: keyItem() }), "NO_ACCOUNT", readApi({ account: accountNotFound })],
+    ["key revoked", fakeSigner({ item: keyItem() }), "KEY_EXPIRED", readApi({ account: errors.keyRevoked })],
+    ["positions cursor", fakeSigner({ item: keyItem() }), "READ_INCOMPLETE", readApi({ positions: ok({ results: [], next_cursor: "abc" }) })],
+    ["orders next", fakeSigner({ item: keyItem() }), "READ_INCOMPLETE", readApi({ orders: ok({ results: [], next: "/v1/orders?page=2" }) })],
+    ["orders has_more", fakeSigner({ item: keyItem() }), "READ_INCOMPLETE", readApi({ orders: ok({ results: [], has_more: true }) })],
+    ["positions without results", fakeSigner({ item: keyItem() }), "READ_INCOMPLETE", readApi({ positions: ok({}) })],
+    ["no equity", fakeSigner({ item: keyItem() }), "UNEXPECTED", readApi({ account: ok({ ...account, equity: null }) })],
+    ["venue down", fakeSigner({ item: keyItem() }), "VENUE_DOWN", readApi({ orders: { status: 503, body: { error_code: "service_unavailable", error_message: "down" } } })],
+  ]) {
+    const env = await run(venueReadMain, VR, depsFor({ signer: s, api }));
+    assert.equal(env.ok, false, label);
+    assert.equal(env.error.code, code, label);
+    assert.notEqual(env.status, "no_key", label);
+    assert.equal(api.posts().length + api.deletes().length, 0, label);
+  }
+  assert.equal((await run(venueReadMain, ["--address", "0x12"], depsFor({ signer, api: readApi() }))).error.code, "BAD_ARGS");
+  assert.equal((await run(venueReadMain, [], depsFor({ signer, api: readApi() }))).error.code, "BAD_ARGS");
+});
+
+test("pinned to a duty wallet: reads, close and cancel run; every other script is refused before any API call", async () => {
+  const PIN = "0x" + WALLET.slice(2).toUpperCase();
+  const pinned = () => fakeSigner({ item: keyItem(), pinned: PIN });
+  const cid = clientOrderId(KEY, "close");
+  const closeS = pinned();
+  const closeA = closeApi(cid);
+  const closed = await run(closeMain, ["--market", "BTC", "--idempotency-key", KEY], depsFor({ signer: closeS, api: closeA }));
+  assert.equal(closed.status, "done");
+  assert.equal(closeA.posts().length, 1);
+  assert.equal(closeA.posts()[0].body.reduce_only, true);
+  assert.deepEqual(closeS.reads, [closeS.name]);
+  const dutyEnv = { BEVO_SESSION_ID: "agent:main:bevo:duty:11111111-2222-3333-4444-555555555555" };
+  assert.equal((await run(closeMain, ["--market", "BTC", "--idempotency-key", KEY], depsFor({ signer: pinned(), api: closeApi(cid), env: dutyEnv }))).status, "done");
+
+  const o = limitOrder();
+  const cancelA = fakeApi([{ method: "DELETE", path: "/v1/orders/batch", reply: ok({ canceled: [canceled(o)] }) }]);
+  const cancelled = await run(cancelMain, ["--all", "--idempotency-key", KEY], depsFor({ signer: pinned(), api: cancelA }));
+  assert.equal(cancelled.status, "done");
+  assert.deepEqual(cancelA.deletes().map((d) => d.pq), ["/v1/orders/batch?all=true"]);
+
+  const acct = await run(accountMain, [], depsFor({ signer: pinned(), api: fakeApi([{ method: "GET", path: "/v1/account", reply: ok(account) }, { method: "GET", path: "/v1/positions", reply: ok({ results: [] }) }]) }));
+  assert.equal(acct.status, "done");
+  assert.equal(acct.data.wallet, WALLET);
+  assert.equal(acct.data.walletScope, "duty");
+
+  const read = await run(venueReadMain, VR, depsFor({ signer: pinned(), api: readApi() }));
+  assert.equal(read.status, "done");
+  assert.equal(read.data.wallet, WALLET);
+
+  for (const [main, argv] of [
+    [openMain, OPEN],
+    [limitMain, ["--market", "BTC", "--side", "long", "--price", "50000", "--usd", "20", "--idempotency-key", KEY]],
+    [reverseMain, ["--market", "BTC", "--idempotency-key", KEY]],
+    [tpslMain, ["--market", "BTC", "--tp", "75000", "--idempotency-key", KEY]],
+    [leverageMain, ["--market", "BTC", "--leverage", "1", "--idempotency-key", KEY]],
+    [keyCreateMain, KC],
+    [keyRevokeMain, ["--public", PUBLIC, ...KC]],
+    [statusMain, []],
+  ]) {
+    const s = pinned();
+    const api = openApi();
+    const site = fakeSite();
+    const env = await run(main, argv, depsFor({ signer: s, api, site, randomBytes: newSeedBytes }));
+    assert.equal(env.ok, false, main.name);
+    assert.equal(env.error.code, "VENUE_WALLET_SIGNATURE_REFUSED", main.name);
+    assert.equal(api.calls.length, 0, main.name);
+    assert.equal(api.posts().length, 0, main.name);
+    assert.equal(site.calls.length, 0, main.name);
+    assert.equal(s.reads.length, 0, main.name);
+    assert.equal(s.saves.length, 0, main.name);
+  }
+
+  const other = pinned();
+  const otherApi = readApi();
+  const mismatch = await run(venueReadMain, ["--address", OTHER_WALLET], depsFor({ signer: other, api: otherApi }));
+  assert.equal(mismatch.error.code, "WALLET_MISMATCH");
+  assert.equal(otherApi.calls.length, 0);
+  assert.equal(other.reads.length, 0);
 });

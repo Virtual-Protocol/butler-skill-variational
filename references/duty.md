@@ -77,6 +77,11 @@ Delete the duty. The delete cancels orders, closes positions and withdraws, by i
 `scripts/venue.py`. Then it moves everything to the main wallet. Do not run the script yourself.
 If a market is closed, its close waits until the market opens.
 
+When the duty wallet has a trading key, the delete reads the account through that key
+(`scripts/venue_read.mjs`) and cancels and closes through it (`cancel.mjs`, `close.mjs`). The
+withdraw is still the `acp site variational withdraw` card. If the key read fails, the delete
+waits; it never falls back to an older balance.
+
 ## Points and the airdrop
 
 - Call `points` at most once per UTC day, with `--idempotency-key var-pts:<UTC date>:<SERVICE_ID>`

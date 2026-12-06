@@ -24,6 +24,7 @@ import {
   toApiSymbol,
   assetOfInstrument,
   signOf,
+  isDecimal,
 } from "./common.mjs";
 import { createClient, ApiError, skillErrorFromApi, skillCodeOf, isApiError } from "./api.mjs";
 import { runCommand } from "./site.mjs";
@@ -63,7 +64,8 @@ export function clientFor(key, d) {
 }
 
 export async function openSession(d, signerMod, { idempotencyKey = null, needTrade = false, exit = false } = {}) {
-  const { address, walletScope, approval } = await resolveWallet(signerMod, { idempotencyKey, deadline: d.now() + d.budgetLeftMs() });
+  const allowPinned = !needTrade || exit === true;
+  const { address, walletScope, approval } = await resolveWallet(signerMod, { idempotencyKey, deadline: d.now() + d.budgetLeftMs(), allowPinned });
   if (needTrade) {
     const refused = dutyTradeRefusal({ inDuty: inDutySession(d.env), walletScope, approval, exit });
     if (refused) throw refused;
@@ -297,7 +299,124 @@ export async function marketsMain(argv, deps = {}) {
   });
 }
 
-export function readStdinText(stream, { maxBytes = STDIN_MAX_BYTES, timeoutMs = STDIN_WAIT_MS } = {}) {
+function readIncomplete(what) {
+  return new SkillError("READ_INCOMPLETE", `Variational gave only part of the ${what}.`, {
+    hint: "Nothing was changed. Read again later; never treat a part as the whole account.",
+  });
+}
+
+function readUnexpected(message) {
+  return new SkillError("UNEXPECTED", message, { hint: "Nothing was changed. Read again later." });
+}
+
+function wholePage(page, what) {
+  if (!isPlainObject(page) || !Array.isArray(page.results)) throw readIncomplete(what);
+  for (const k of ["next", "next_cursor", "cursor"]) {
+    if (page[k] !== undefined && page[k] !== null) throw readIncomplete(what);
+  }
+  if (page.has_more === true) throw readIncomplete(what);
+  return page.results;
+}
+
+function usdOrNull(value) {
+  const s = value === undefined || value === null ? "" : String(value);
+  return isDecimal(s) ? Number(s) : null;
+}
+
+function marketOfSymbol(symbol) {
+  if (typeof symbol !== "string" || !symbol.trim()) throw readUnexpected("Variational named a position or order without a market.");
+  const s = symbol.trim().toUpperCase();
+  return s.endsWith("-PERP") ? s.slice(0, -5) : s;
+}
+
+async function teardownVaultDoc(signerMod, wallet) {
+  let got;
+  try {
+    got = await signerMod.getSecret(vaultName(signerMod, wallet));
+  } catch (err) {
+    if (err?.name === "VaultError" && err.code === "no_vault") return { state: "none", vaultState: "no_vault" };
+    if (err?.name === "VaultError") {
+      throw new SkillError("VAULT_UNAVAILABLE", "The Butler's vault could not be read right now.", {
+        data: { vaultCode: typeof err.code === "string" ? err.code : null },
+      });
+    }
+    throw err;
+  }
+  if (got?.status === "not_found") return { state: "none", vaultState: "not_found" };
+  if (got?.status === "pending") {
+    throw new SkillError("VAULT_PENDING", "The Butler's vault is not restored yet, so its trading key cannot be read.", {
+      hint: "Nothing was changed. Read again once the vault is restored.",
+    });
+  }
+  if (got?.status !== "ok" || typeof got.value !== "string") {
+    throw new SkillError("VAULT_UNAVAILABLE", "The Butler's vault answered something unreadable.");
+  }
+  let value;
+  try {
+    value = JSON.parse(got.value);
+  } catch {
+    return { state: "unreadable" };
+  }
+  if (!isPlainObject(value)) return { state: "unreadable" };
+  return { state: "ok", value };
+}
+
+export async function venueReadMain(argv, deps = {}) {
+  const args = parseArgs(argv, { address: { type: "string", required: true } });
+  const stated = String(args.address).trim().toLowerCase();
+  if (!/^0x[0-9a-f]{40}$/.test(stated)) throw badArgs("--address must be an EVM address");
+  const d = withDeps(deps);
+  const signerMod = await d.loadSigner(d.env);
+  return guard(async () => {
+    const { address } = await resolveWallet(signerMod, { deadline: d.now() + d.budgetLeftMs(), allowPinned: true });
+    if (address !== stated) {
+      throw new SkillError("WALLET_MISMATCH", "--address is not the wallet this command signs for.", {
+        hint: "Nothing was read.",
+        data: { wallet: address },
+      });
+    }
+    const read = apiKeyFromDoc(await teardownVaultDoc(signerMod, address));
+    if (read.state !== "ok") return okEnvelope("no_key", { wallet: address, vaultState: read.vaultState });
+    const key = requireUsableKey(read, { now: d.now() });
+    const client = clientFor(key, d);
+    const account = await client.get("/v1/account");
+    const equity = usdOrNull(account?.equity);
+    if (equity === null) throw readUnexpected("Variational gave no equity for the account.");
+    const positions = [];
+    for (const p of wholePage(await client.get("/v1/positions"), "positions")) {
+      const size = p?.size === undefined || p?.size === null ? "" : String(p.size);
+      if (!isDecimal(size)) throw readUnexpected("Variational gave a position without a size.");
+      const sign = signOf(size);
+      if (sign === 0) continue;
+      const isolated = p.margin_mode === "isolated";
+      positions.push({
+        symbol: p.symbol,
+        market: marketOfSymbol(p.symbol),
+        side: sign > 0 ? "long" : "short",
+        size,
+        marginMode: p.margin_mode ?? null,
+        marginUsd: usdOrNull(isolated ? p.isolated_margin : p.initial_margin),
+        unrealizedPnl: usdOrNull(p.unrealized_pnl),
+      });
+    }
+    const orders = [];
+    for (const o of wholePage(await client.get("/v1/orders"), "orders")) {
+      if (!isPlainObject(o) || typeof o.order_id !== "string" || !o.order_id) throw readUnexpected("Variational gave an order without an id.");
+      orders.push({
+        orderId: o.order_id,
+        symbol: o.symbol,
+        market: marketOfSymbol(o.symbol),
+        type: o.type ?? null,
+        side: o.side ?? null,
+        reduceOnly: o.reduce_only ?? null,
+        status: o.status ?? null,
+      });
+    }
+    return okEnvelope("done", { wallet: address, env: key.env, equity, positions, orders, complete: true });
+  });
+}
+
+export function readStdinText(stream,{ maxBytes = STDIN_MAX_BYTES, timeoutMs = STDIN_WAIT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
