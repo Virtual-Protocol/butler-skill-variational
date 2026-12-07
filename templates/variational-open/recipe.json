@@ -19,7 +19,9 @@
     "vo:<duty>:signup:<try>",
     "vo:<duty>:bridge:<try>",
     "vo:<duty>:deposit:<try>",
-    "vo:<duty>:open:<try>"
+    "vo:<duty>:open:<try>",
+    "vo:<duty>:apikey:<try>",
+    "vo:<duty>:apiopen:<try>"
   ],
   "params": {
     "type": "object",

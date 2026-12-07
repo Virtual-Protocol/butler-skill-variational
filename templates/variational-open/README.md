@@ -4,14 +4,15 @@ duty signs up, deposits or opens on Variational: hand-written duty code that cal
 deleting the duty runs that skill's teardown, which closes the position and brings the money home.
 
 ```text
-read → sign up (only if the read says "Account: none yet") → read → Base USDC to Arbitrum
-→ deposit once → read the balance → open → done
+read → sign up (only if no account) → read → Base USDC to Arbitrum → deposit once
+→ trading key (made once) → key read → open through the API → done
+  (no key possible: browser read → browser open)
 ```
 
 ## Filing
 
 ```json
-{"recipe": "variational-open@2.3.2", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
+{"recipe": "variational-open@3.1.0", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
  "wallet": "new", "fundUsdc": 5, "autoExecute": true,
  "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
 ```
@@ -35,8 +36,11 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 
 ## What it does
 
-- **One step a tick.** Each tick sends at most one thing: an account read, a sign-up, the move
-  to Arbitrum, the deposit or the open. Opening takes about 40 minutes from approval.
+- **One step a tick.** Each tick sends at most one thing: a browser read, a sign-up, the move
+  to Arbitrum, the deposit, the key or the open. Key reads send nothing.
+- **API first.** After the deposit the duty makes one trading key for its wallet and opens
+  through it. Without the skill's 3.1.0 scripts, the server's key cards or a key, it opens in
+  the browser. The key stays for the teardown.
 - **Sign-up.** Only when the read says `Account: none yet`. After it, a new read checks it.
   Still no account after 3 tries: it stops with a note.
 - **Checks before money moves.** The `Market` line must be open, and the size must be at least
@@ -45,27 +49,18 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
   an hour.
 - **Deposit.** The wallet's Arbitrum USDC, rounded down to the cent, with the read's
   `Transfer fee`. Once.
-- **Open.** At the market, at most 90% of the balance read after the deposit × `LEVERAGE`.
-  Then it stops and says the side, size, entry and leverage. Unclear twice with no position:
-  it stops. A read that shows a balance goes to the open, with no second deposit.
+- **Open.** At the market, at most 90% of the balance × `LEVERAGE`, only once the key sees the
+  money the browser saw. Then it says the side, size, entry and leverage.
 - **Already holding that market.** It counts the position as opened and opens nothing more.
-
-| Setting | Meaning |
-| --- | --- |
-| `MARKET` | Variational symbol the owner named |
-| `SIDE` | `long` or `short` |
-| `LEVERAGE` | 1 to 5, default 1 |
-| `SIZE_USD` | optional; the position in dollars |
 
 ## What it will not do
 
-- **Open or deposit twice.** Every step has its own key, saved before it is sent. An unclear
-  answer is asked by that key, or checked with one account read, before a new key is used.
-  An unclear deposit is never sent again.
+- **Open or deposit twice.** Every key is saved before it is sent. An API open that may have
+  gone out is run again only with its own key; if the key dies, it waits 5 minutes and reads
+  the account in the browser before any browser open.
 - **Sign up without a read** that says the wallet has no account, or move money before the
   account exists.
 - **Set a take profit or stop loss, close, or withdraw.** The position stays open with no stop
   until the duty is deleted. Deleting the duty closes it and moves the money home.
-- **Give up on one unclear answer.** It reads again next tick and reports a failure only after
-  6 unclear answers in a row.
+- **Give up on one unclear answer.** It reports a failure after 6 in a row.
 - **Run from the main wallet, or without auto-execute.** Each ends the duty with a note.

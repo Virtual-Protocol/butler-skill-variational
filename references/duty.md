@@ -37,6 +37,8 @@ to that wallet. The owner sees a bind card.
 - Money: `close`, `cancel`, `withdraw`. `signup`, `deposit` and `open` run only from the
   `variational-open` template; hand-written code calling them or `tpsl` is refused at filing.
 - Never `limit`, `reverse` or `margin`: they are refused.
+- Scripts: the `variational-open` template runs `account.mjs`, `key_create.mjs` and
+  `open.mjs` itself. Hand-written duty code never runs a key or trade script.
 - A duty that is stopped or being deleted may only `close`, `cancel` and `withdraw`.
 - `deposit`, `open`, `signup` and `tpsl` need `autoExecute` on and the duty running.
 
@@ -57,6 +59,22 @@ to that wallet. The owner sees a bind card.
 Each read opens a browser session, and the owner has a daily number of them. The template reads
 only when it needs to, so its 5-minute timer is fine. When few are left, `open` and `deposit`
 are refused (`VARIATIONAL_DUTY_BROWSER_RESERVE`). `close`, `cancel` and `withdraw` still run.
+
+## The template's API open
+
+From 3.1.0 the `variational-open` template opens through a trading key when it can.
+
+- After the deposit it checks that this skill is 3.1.0 or later and that the server has the
+  `apikey`, `apikey-finish` and `leverage` cards. Then it reads the account with
+  `account.mjs`. With no key, it makes one, once, with `key_create.mjs`. That costs about two
+  browser sessions.
+- The open is `open.mjs`. Its leverage step can file the leverage card.
+- An open that may have gone out is only ever run again with the same key. If the key dies,
+  the duty waits 5 minutes, reads the account in the browser, and opens there only when no
+  position shows.
+- Anything that stops the API path before an order goes out (no skill, no cards, no key, a
+  market the API cannot trade, a margin mode it cannot switch) falls back to the browser open.
+- The key stays with the duty wallet. Deleting the duty uses it for the teardown.
 
 ## Deposit once
 

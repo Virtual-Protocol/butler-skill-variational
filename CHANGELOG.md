@@ -1,5 +1,28 @@
 # Changelog
 
+## 3.1.0
+
+- The `variational-open` template now opens through the Builder API when the duty can make a
+  trading key. After the deposit it checks the installed skill (3.1.0 or later, with
+  `account.mjs`, `key_create.mjs`, `open.mjs` and `venue_read.mjs`) and the server's
+  `apikey`, `apikey-finish` and `leverage` cards, reads the account with `account.mjs`, and
+  makes one key with `key_create.mjs` (key `vo:<duty>:apikey:<n>`) when there is none.
+- It opens with `open.mjs` (key `vo:<duty>:apiopen:<n>`) only when the key's account shows at
+  least 90% of the balance the browser saw. It sizes from the key's equity and the market's
+  `minNotional`.
+- It never opens twice. An open that may have gone out (`submitted`, a timeout,
+  `ORDER_UNKNOWN`, a rate limit, any unknown answer) is run again only with the same key.
+  A dead key after that (`KEY_EXPIRED`, `KEY_INVALID`, `NO_ACCOUNT`, ...) waits 5 minutes and
+  reads the account in the browser before any browser open.
+- A new open key only for leverage failures (`LEVERAGE_NOT_SET`, `LEVERAGE_UNKNOWN`,
+  `KEY_REUSED`; twice, then the browser) and refusals (`ORDER_REJECTED`, `SIZE_TOO_BIG`,
+  `SIZE_INVALID`; three times, then `open_failed`), and only when no earlier try with that key
+  may have sent an order.
+- Anything else that stops the API path before an order (no skill, no cards, no key, a market
+  the API cannot trade, a margin mode it cannot switch, a network mismatch) opens in the
+  browser as before. A full browser budget waits an hour with the same key.
+- No new notes or status states. Filed duties keep their old code until filed again.
+
 ## 3.0.4
 
 - If the delete's key read fails because the trading key ended or Variational no longer knows

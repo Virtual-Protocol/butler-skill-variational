@@ -5,6 +5,7 @@ import os
 import pathlib
 import re
 import sys
+import tempfile
 import tokenize
 import types
 import unittest
@@ -21,6 +22,11 @@ SENDS = {"account", "signup", "deposit", "open"}
 NEVER = {"points", "withdraw", "limit", "reverse", "margin", "tpsl", "cancel", "close"}
 TICK_S = 300
 NO_ACCOUNT = "Butler's wallet has no Variational account yet"
+API_SCRIPTS = ("account", "key_create", "open", "venue_read")
+RUN_SCRIPTS = {"account", "key_create", "open"}
+NEVER_SCRIPTS = {"close", "cancel", "tpsl", "limit", "reverse", "leverage", "key_revoke", "save_key", "venue_read",
+                 "markets", "orders", "status"}
+RESERVE = "VARIATIONAL_DUTY_BROWSER_RESERVE"
 
 
 class Done(SystemExit):
@@ -34,8 +40,28 @@ class BevoError(Exception):
 
 
 class Result:
-    def __init__(self, ok=True, code=None, message=None):
-        self.ok, self.code, self.message = ok, code, message
+    def __init__(self, ok=True, code=None, message=None, status=None, data=None):
+        self.ok, self.code, self.message, self.status = ok, code, message, status
+        self.data = dict(data or {})
+
+
+def ok(status, **data):
+    return Result(True, None, None, status, data)
+
+
+def err(code, status="error", **data):
+    return Result(False, code, "%s: no" % code, status, data)
+
+
+def lost():
+    return Result(None, "TIMEOUT", "no answer", None, {})
+
+
+def landed(answer):
+    def act(api, args, key):
+        api.place(args, key)
+        return answer
+    return act
 
 
 class Clock:
@@ -66,6 +92,7 @@ class Variational:
         self.ledger, self.calls, self.status_asks, self.script = {}, [], [], {}
         self.trades, self.bridges, self.bridge_script = {}, [], []
         self.bridge_out = 4.476661
+        self.positions_made = 0
 
     def site(self, action, args, key):
         self.calls.append({"action": action, "args": dict(args), "key": key, "at": self.clock.now()})
@@ -153,6 +180,7 @@ class Variational:
         if usd < float(self.smallest_usd):
             return {"status": "not_done",
                     "summary": "open stopped: %s ETH is below Omni's minimum order of 0.001" % qty}
+        self.positions_made += 1
         self.position = {"side": args["side"], "size": qty, "entry": self.price}
         return {"status": "done", "summary": "Opened", "data": {
             "op": "open", "market": "ETH", "side": args["side"], "filledSize": qty, "fillPriceUsd": self.price,
@@ -174,6 +202,72 @@ class Variational:
         return Result(True)
 
 
+class FakeApi:
+    def __init__(self, var, has_key=False, equity=None, version="3.1.0", scripts=API_SCRIPTS,
+                 actions=("apikey", "apikey-finish", "apikey-revoke", "leverage"), enabled=True):
+        self.var, self.has_key, self.equity = var, has_key, equity
+        self.version, self.scripts, self.actions, self.enabled = version, scripts, actions, enabled
+        self.script, self.calls, self.orders, self.site_lists = {}, [], {}, 0
+
+    def site_list(self):
+        self.site_lists += 1
+        return Result(True, None, None, None, {"sites": [
+            {"name": "polymarket", "enabled": True, "actions": [{"name": "bet"}]},
+            {"name": "variational", "enabled": self.enabled, "actions": [{"name": a} for a in self.actions]},
+        ]})
+
+    def run(self, name, args, key):
+        self.calls.append({"name": name, "args": dict(args), "key": key, "at": self.var.clock.now()})
+        planned = self.script.get(name)
+        if planned:
+            got = planned.pop(0)
+            if callable(got):
+                got = got(self, args, key)
+            if got is not None:
+                return got
+        return getattr(self, "do_" + name)(args, key)
+
+    def position_view(self):
+        p = self.var.position
+        if not p:
+            return None
+        size = money(p["size"]) if p["side"] == "long" else "-" + money(p["size"])
+        return {"symbol": "ETH-PERP", "side": p["side"], "size": size, "entryPrice": money(p["entry"]),
+                "leverage": str(p.get("leverage", 1))}
+
+    def do_account(self, args, key):
+        if not self.has_key:
+            return err("NO_KEY", status="needs_key", vaultState="not_found")
+        var = self.var
+        if var.market_status == "not listed":
+            return err("MARKET_UNKNOWN")
+        position = self.position_view()
+        equity = var.balance if self.equity is None else self.equity
+        market = {"symbol": "ETH-PERP", "asset": "ETH", "status": "closed" if var.market_status == "closed" else "open",
+                  "closeOnly": var.market_status == "close-only", "minNotional": var.smallest_usd,
+                  "sizeStep": "0.0001", "markPrice": money(var.price), "position": position}
+        return ok("done", env="testnet", account={"equity": money(equity)}, positions=[position] if position else [],
+                  market=market)
+
+    def do_key_create(self, args, key):
+        self.has_key = True
+        return ok("saved", public="0x" + "ab" * 32, env="testnet", walletScope="duty")
+
+    def place(self, args, key):
+        if key in self.orders:
+            return
+        var = self.var
+        qty = math.floor(float(args["--usd"]) / var.price * 10000) / 10000
+        var.positions_made += 1
+        var.position = {"side": args["--side"], "size": qty, "entry": var.price, "leverage": int(args["--leverage"])}
+        self.orders[key] = qty
+
+    def do_open(self, args, key):
+        self.place(args, key)
+        return ok("done", market="ETH", side=args["--side"], size=money(self.orders[key]), fillPrice=money(self.var.price),
+                  position=self.position_view())
+
+
 class FakeBevo(types.ModuleType):
     def __init__(self, var, clock, ticks, state):
         super().__init__("bevo")
@@ -183,6 +277,7 @@ class FakeBevo(types.ModuleType):
         self.var, self.clock, self.n_ticks, self.state = var, clock, ticks, state
         self.notes, self.statuses, self.fails, self.logs, self.dones, self.reads = [], [], [], [], [], []
         self.unsaved = []
+        self.api, self.skills = None, None
 
     def key(self, *parts):
         assert parts and all(p is not None and str(p) != "" for p in parts), parts
@@ -200,6 +295,22 @@ class FakeBevo(types.ModuleType):
         return self.var.site_status(key)
 
     def run(self, argv, timeout=300):
+        if argv[:3] == ["acp", "site", "list"]:
+            assert len(argv) == 3, argv
+            return self.api.site_list()
+        if argv[0] == "node":
+            assert timeout == 150, timeout
+            name = pathlib.Path(argv[1]).name[:-len(".mjs")]
+            assert argv[1] == os.path.join(self.skills, "variational", "scripts", name + ".mjs"), argv
+            assert "--network" not in argv and len(argv) % 2 == 0, argv
+            args = dict(zip(argv[2::2], argv[3::2]))
+            key = args.pop("--idempotency-key", None)
+            if key is not None:
+                assert KEY_RE.match(key) and len(key) <= 120, key
+                saved = {(self.state.get(n) or {}).get("key") for n in ("api_key", "api_open")}
+                if key not in saved:
+                    self.unsaved.append(key)
+            return self.api.run(name, args, key)
         assert argv[:2] == ["acp", "trade"], argv
         key = argv[argv.index("--idempotency-key") + 1]
         if (self.state.get("bridge") or {}).get("key") != key:
@@ -256,25 +367,42 @@ class FakeBevo(types.ModuleType):
 PARAMS = {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1}
 
 
-def run(var, clock, ticks=12, params=None, state=None, raw_params=None):
+def skills_folder(root, api):
+    folder = pathlib.Path(root, "variational")
+    (folder / "scripts").mkdir(parents=True)
+    (folder / "SKILL.md").write_text("---\nname: variational\ndescription: \"x\"\nversion: %s\n---\n\nbody\n" % api.version)
+    for name in api.scripts:
+        (folder / "scripts" / (name + ".mjs")).write_text("")
+
+
+def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None):
     fake = FakeBevo(var, clock, ticks, state if state is not None else {})
     old_bevo, saved = sys.modules.get("bevo"), os.environ.get("PARAMS")
+    old_skills = os.environ.pop("BEVO_SKILLS_DIR", None)
     sys.modules["bevo"] = fake
     os.environ["PARAMS"] = json.dumps(raw_params if raw_params is not None else {**PARAMS, **(params or {})})
-    try:
-        with mock.patch("time.time", clock.now):
-            exec(compile(DUTY.read_text(), str(DUTY), "exec"), {"__name__": "__main__"})
-    except Done:
-        pass
-    finally:
-        if saved is None:
-            os.environ.pop("PARAMS", None)
-        else:
-            os.environ["PARAMS"] = saved
-        if old_bevo is None:
-            sys.modules.pop("bevo", None)
-        else:
-            sys.modules["bevo"] = old_bevo
+    with tempfile.TemporaryDirectory() as root:
+        if api is not None:
+            skills_folder(root, api)
+            fake.api, fake.skills = api, root
+            os.environ["BEVO_SKILLS_DIR"] = root
+        try:
+            with mock.patch("time.time", clock.now):
+                exec(compile(DUTY.read_text(), str(DUTY), "exec"), {"__name__": "__main__"})
+        except Done:
+            pass
+        finally:
+            if saved is None:
+                os.environ.pop("PARAMS", None)
+            else:
+                os.environ["PARAMS"] = saved
+            os.environ.pop("BEVO_SKILLS_DIR", None)
+            if old_skills is not None:
+                os.environ["BEVO_SKILLS_DIR"] = old_skills
+            if old_bevo is None:
+                sys.modules.pop("bevo", None)
+            else:
+                sys.modules["bevo"] = old_bevo
     return fake
 
 
@@ -302,6 +430,19 @@ def open_state(**extra):
 
 def open_var(clock, **kw):
     return Variational(clock, base=0.0, signed_up=True, balance=4.37, **kw)
+
+
+def api_state(**extra):
+    return open_state(api="on", venue_usd=4.37, **extra)
+
+
+def scripts_run(api, name):
+    return [c for c in api.calls if c["name"] == name]
+
+
+def sends(var, api):
+    return [c["at"] for c in var.calls] + [b["at"] for b in var.bridges] + \
+        [c["at"] for c in (api.calls if api else []) if c["key"] is not None]
 
 
 class VariationalOpenTest(unittest.TestCase):
@@ -407,6 +548,24 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertEqual(fake.unsaved, [])
         self.assertEqual(len(var.bridges), 1)
 
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var)
+        api.script["key_create"] = [ok("pending_owner_approval", step="key", siteStatus="pending_approval")]
+        fake = run(var, clock, ticks=0, state=open_state(phase="size", venue_usd=4.37), api=api)
+        self.assertEqual(fake.state["api_key"]["key"], k("apikey", 0))
+        self.assertEqual(fake.state["apikey_n"], 1)
+        self.assertEqual(fake.unsaved, [])
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [ok("leverage_running", step="leverage", siteStatus="running")]
+        fake = run(var, clock, ticks=0, state=api_state(), api=api)
+        self.assertEqual(fake.state["api_open"]["key"], k("apiopen", 0))
+        self.assertFalse(fake.state["api_open"]["sent"])
+        self.assertEqual(fake.unsaved, [])
+
     def test_08_an_unknown_deposit_is_never_sent_again(self):
         clock = Clock()
         var = Variational(clock, signed_up=True)
@@ -510,6 +669,19 @@ class VariationalOpenTest(unittest.TestCase):
         code = DUTY.read_text()
         for action in NEVER:
             self.assertNotIn('"%s"' % action, code)
+        self.assertEqual(set(re.findall(r'script\("(\w+)"', code)), RUN_SCRIPTS)
+        for name in NEVER_SCRIPTS:
+            self.assertNotIn("%s.mjs" % name, code)
+        for word in ("--network", "testnet", "getenv", 'read("/sites"', "faucet"):
+            self.assertNotIn(word, code)
+        for setup in ((open_state(phase="size", venue_usd=4.37), {}), (api_state(), {"has_key": True})):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, **setup[1])
+            fake = run(var, clock, ticks=6, state=dict(setup[0]), api=api)
+            self.assertEqual({c["name"] for c in api.calls} - RUN_SCRIPTS, set())
+            self.assertEqual(fake.dones[-1][0], "opened")
+            self.assertClean(var, fake)
 
     def test_13_every_key_fits_the_grammar_and_starts_with_vo(self):
         clock = Clock()
@@ -521,6 +693,17 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertTrue(all(KEY_RE.match(x) and len(x) <= 128 and x.startswith("vo:") for x in keys), keys)
         reads = [c["key"] for c in calls(var, "account")]
         self.assertEqual(len(reads), len(set(reads)))
+        self.assertEqual(fake.dones[-1][0], "opened")
+
+        clock = Clock()
+        var = Variational(clock, signed_up=True)
+        api = FakeApi(var)
+        api.script["key_create"] = [lost()]
+        api.script["open"] = [err("LEVERAGE_NOT_SET")]
+        fake = run(var, clock, ticks=20, api=api)
+        keys = [c["key"] for c in api.calls if c["key"] is not None]
+        self.assertEqual(keys, [k("apikey", 0), k("apikey", 0), k("apiopen", 0), k("apiopen", 1)])
+        self.assertTrue(all(KEY_RE.match(x) and len(x) <= 120 and x.startswith("vo:") for x in keys), keys)
         self.assertEqual(fake.dones[-1][0], "opened")
 
     def test_14_at_most_one_send_a_tick(self):
@@ -541,6 +724,20 @@ class VariationalOpenTest(unittest.TestCase):
             self.assertEqual(fake.dones[-1][0], "opened")
             if queued:
                 self.assertEqual(len(var.status_asks), 4)
+
+        for queued in ((), ("key_create", "open")):
+            clock = Clock()
+            var = Variational(clock, signed_up=True)
+            api = FakeApi(var)
+            api.script["key_create"] = [ok("key_running", step="finish")] if queued else []
+            api.script["open"] = [ok("submitted", orderStatus="queued")] if queued else []
+            fake = run(var, clock, ticks=20, api=api)
+            times = sends(var, api)
+            self.assertEqual(len(times), len(set(times)), [c["name"] for c in api.calls])
+            reads = {c["at"] for c in scripts_run(api, "account")}
+            self.assertTrue(reads & {c["at"] for c in scripts_run(api, "open")})
+            self.assertEqual(len(scripts_run(api, "key_create")), 1 + len(queued) // 2)
+            self.assertEqual(fake.dones[-1][0], "opened")
 
     def test_15_each_refusal_code(self):
         clock = Clock()
@@ -607,7 +804,8 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertNotIn("version", RECIPE)
         self.assertEqual(RECIPE["id"], FOLDER.name)
         self.assertEqual({key.split(":")[2] for key in RECIPE["keys"]},
-                         set(re.findall(r'site_call\("(\w+)"', code)) | {"bridge"})
+                         set(re.findall(r'site_call\("(\w+)"', code)) | set(re.findall(r'new_key\("(\w+)"\)', code)))
+        self.assertTrue({"bridge", "apikey", "apiopen"} <= set(re.findall(r'new_key\("(\w+)"\)', code)))
         for field in ("status", "notes"):
             self.assertLess(len(json.dumps(RECIPE[field], separators=(",", ":"))), 1024, field)
         for state, line in RECIPE["status"].items():
@@ -714,6 +912,333 @@ class VariationalOpenTest(unittest.TestCase):
             self.assertEqual(len(times), len(set(times)), status)
             self.assertClean(var, fake)
 
+
+    def assertOneSendATick(self, var, api):
+        times = sends(var, api)
+        self.assertEqual(len(times), len(set(times)), (timeline(var), [c["name"] for c in api.calls]))
+
+    def test_22_with_a_trading_key_it_makes_one_key_and_opens_through_the_api(self):
+        clock = Clock()
+        var = Variational(clock, signed_up=True)
+        api = FakeApi(var)
+        fake = run(var, clock, api=api)
+        self.assertEqual(timeline(var), ["account", "bridge", "deposit"])
+        self.assertEqual([(c["name"], c["key"]) for c in api.calls],
+                         [("account", None), ("key_create", k("apikey", 0)), ("account", None), ("open", k("apiopen", 0))])
+        self.assertEqual(api.calls[0]["args"], {"--market": "ETH"})
+        self.assertEqual(api.calls[1]["args"], {})
+        self.assertEqual(api.calls[3]["args"], {"--market": "ETH", "--side": "long", "--usd": "3.93", "--leverage": "1"})
+        self.assertEqual(api.site_lists, 1)
+        self.assertEqual(fake.state["venue_usd"], 4.37)
+        self.assertEqual(fake.state["api"], "on")
+        self.assertEqual(fake.dones, [("opened", {"side": "long", "market": "ETH", "size": 3.93, "price": 3000.0,
+                                                  "leverage": 1})])
+        self.assertEqual((var.positions_made, fake.fails), (1, []))
+        self.assertOneSendATick(var, api)
+        self.assertClean(var, fake)
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        fake = run(var, clock, ticks=3, state=open_state(), api=api)
+        self.assertEqual([c["name"] for c in api.calls], ["account", "open"])
+        self.assertEqual(calls(var, "open"), [])
+        self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        var.position = {"side": "long", "size": 0.0013, "entry": 2950.0}
+        api = FakeApi(var, has_key=True)
+        fake = run(var, clock, ticks=3, state=api_state(), api=api)
+        self.assertEqual(scripts_run(api, "open"), [])
+        self.assertEqual(fake.dones, [("opened", {"side": "long", "market": "ETH", "size": 3.93, "price": 2950.0,
+                                                  "leverage": 1})])
+
+    def test_23_an_unclear_api_open_is_sent_again_only_under_the_same_key(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("ORDER_UNKNOWN"), lost(), err("RATE_LIMITED"), err("VENUE_DOWN"),
+                              Result(None, "NO_JSON", "no json")]
+        fake = run(var, clock, ticks=8, state=api_state(), api=api)
+        opens = scripts_run(api, "open")
+        self.assertEqual([c["key"] for c in opens], [k("apiopen", 0)] * 6)
+        self.assertEqual(len({tuple(sorted(c["args"].items())) for c in opens}), 1)
+        self.assertEqual((fake.dones[-1][0], fake.fails, var.positions_made), ("opened", [], 1))
+        self.assertEqual(calls(var, "open"), [])
+        self.assertTrue(fake.state["api_open"]["sent"])
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [landed(err("ORDER_UNKNOWN"))]
+        fake = run(var, clock, ticks=4, state=api_state(), api=api)
+        self.assertEqual(len(scripts_run(api, "open")), 1)
+        self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [landed(lost())]
+        api.script["account"] = [None, err("VENUE_DOWN")]
+        fake = run(var, clock, ticks=4, state=api_state(), api=api)
+        self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0)] * 2)
+        self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("ORDER_UNKNOWN")] * 6
+        fake = run(var, clock, ticks=5, state=api_state(), api=api)
+        self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0)] * 6)
+        self.assertEqual(len(fake.fails), 1)
+        self.assertEqual((calls(var, "open"), var.positions_made), ([], 0))
+
+    def test_24_after_a_sent_api_open_a_dead_key_waits_then_reads_in_the_browser(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("ORDER_UNKNOWN"), err("KEY_INVALID", status="needs_key")]
+        fake = run(var, clock, ticks=8, state=api_state(), api=api)
+        last = scripts_run(api, "open")[-1]["at"]
+        self.assertEqual(len(scripts_run(api, "open")), 2)
+        self.assertEqual(calls(var, "account")[0]["at"] - last, 300)
+        self.assertEqual(timeline(var), ["account", "open"])
+        self.assertEqual([c["key"] for c in calls(var, "open")], [k("open", 0)])
+        self.assertEqual((fake.dones[-1][0], var.positions_made, fake.state["api"]), ("opened", 1, "off"))
+
+        for code in ("KEY_EXPIRED", "NO_ACCOUNT", "BANNED", "KEY_SCOPE_READ"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, has_key=True)
+            api.script["open"] = [landed(err("ORDER_UNKNOWN")), err(code)]
+            api.script["account"] = [None, err(code)]
+            fake = run(var, clock, ticks=8, state=api_state(), api=api)
+            self.assertEqual(len(scripts_run(api, "open")), 2, code)
+            self.assertGreaterEqual(calls(var, "account")[0]["at"] - scripts_run(api, "open")[-1]["at"], 300, code)
+            self.assertEqual((timeline(var), var.positions_made), (["account"], 1), code)
+            self.assertEqual(fake.dones, [("opened", {"side": "long", "market": "ETH", "size": 3.93, "price": 3000.0,
+                                                      "leverage": 1})], code)
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("ORDER_UNKNOWN"), err("API_MARKET_UNSUPPORTED")]
+        var.script["open"] = [{"status": "unknown", "summary": "the result is unclear"}]
+        fake = run(var, clock, ticks=12, state=api_state(), api=api)
+        self.assertEqual(timeline(var), ["account", "open", "account"])
+        self.assertEqual(fake.dones, [("open_failed", {"why": "open result unclear twice"})])
+        self.assertEqual(var.positions_made, 0)
+
+    def test_25_an_api_refusal_before_any_order_opens_once_in_the_browser(self):
+        for code in ("API_MARKET_UNSUPPORTED", "MARGIN_MODE_SITE", "MARGIN_MODE_UNSUPPORTED", "ENV_MISMATCH",
+                     "NOT_ON_PATH", "LEVERAGE_UNAVAILABLE", "OWNER_DECLINED", "SIGNER_OUTDATED"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, has_key=True)
+            api.script["open"] = [err(code, siteCode="SITE_NOT_ENABLED")]
+            fake = run(var, clock, ticks=4, state=api_state(), api=api)
+            self.assertEqual(len(scripts_run(api, "open")), 1, code)
+            self.assertEqual([c["key"] for c in calls(var, "open")], [k("open", 0)], code)
+            self.assertEqual(calls(var, "open")[0]["args"]["usd"], "3.93", code)
+            self.assertEqual((fake.dones[-1][0], var.positions_made, fake.state["api"]), ("opened", 1, "off"), code)
+            self.assertOneSendATick(var, api)
+
+    def test_26_no_skill_no_server_support_or_no_key_keeps_the_browser_path(self):
+        for kw, planned, lists in (({"actions": ("leverage", "apikey-finish")}, None, 1),
+                                   ({"enabled": False}, None, 1),
+                                   ({"scripts": ("account", "open", "venue_read")}, None, 0),
+                                   ({"version": "3.0.4"}, None, 0),
+                                   ({}, err("KEY_CREATE_UNAVAILABLE", siteCode="SITE_NOT_ENABLED"), 1),
+                                   ({}, err("KEY_CREATE_NOT_DONE"), 1),
+                                   ({}, err("ENV_MISMATCH"), 1)):
+            clock = Clock()
+            var = Variational(clock, signed_up=True)
+            api = FakeApi(var, **kw)
+            if planned:
+                api.script["key_create"] = [planned]
+            fake = run(var, clock, ticks=14, api=api)
+            self.assertEqual(api.site_lists, lists, kw)
+            self.assertEqual(scripts_run(api, "open"), [], kw)
+            self.assertEqual(len(scripts_run(api, "key_create")), 1 if planned else 0, kw)
+            self.assertEqual(timeline(var), ["account", "bridge", "deposit", "account", "open"], kw)
+            self.assertEqual((fake.dones[-1][0], fake.state["api"], var.positions_made), ("opened", "off", 1), kw)
+            self.assertOneSendATick(var, api)
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var)
+        api.script["account"] = [err("VAULT_UNAVAILABLE")]
+        fake = run(var, clock, ticks=3, state=open_state(), api=api)
+        self.assertEqual([c["name"] for c in api.calls], ["account"])
+        self.assertEqual((len(calls(var, "open")), fake.state["api"]), (1, "off"))
+
+        clock = Clock()
+        var = Variational(clock, signed_up=True)
+        fake = run(var, clock)
+        self.assertEqual(timeline(var), ["account", "bridge", "deposit", "account", "open"])
+        self.assertEqual(fake.state["api"], "off")
+
+    def test_27_a_busy_browser_budget_waits_and_keeps_the_same_key(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var)
+        api.script["key_create"] = [err("KEY_CREATE_UNAVAILABLE", siteCode=RESERVE)]
+        fake = run(var, clock, ticks=16, state=open_state(phase="size", venue_usd=4.37), api=api)
+        made = scripts_run(api, "key_create")
+        self.assertEqual([c["key"] for c in made], [k("apikey", 0)] * 2)
+        self.assertGreaterEqual(made[1]["at"] - made[0]["at"], 3600)
+        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertEqual((calls(var, "open"), fake.dones[-1][0], var.positions_made), ([], "opened", 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("LEVERAGE_UNAVAILABLE", siteCode=RESERVE)]
+        fake = run(var, clock, ticks=16, state=api_state(), api=api)
+        opens = scripts_run(api, "open")
+        self.assertEqual([c["key"] for c in opens], [k("apiopen", 0)] * 2)
+        self.assertGreaterEqual(opens[1]["at"] - opens[0]["at"], 3600)
+        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertEqual((calls(var, "open"), fake.dones[-1][0], fake.state["api"]), ([], "opened", "on"))
+
+        for code, siteCode, note in (("KEY_CREATE_UNAVAILABLE", "VARIATIONAL_DUTY_NOT_AUTO", "needs_auto"),
+                                     ("DUTY_NOT_HANDS_FREE", None, "needs_auto"),
+                                     ("DUTY_WALLET_REQUIRED", None, "needs_own_wallet")):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var)
+            api.script["key_create"] = [err(code, siteCode=siteCode)]
+            fake = run(var, clock, ticks=4, state=open_state(phase="size", venue_usd=4.37), api=api)
+            self.assertEqual(fake.dones, [(note, {})], code)
+            self.assertEqual((var.calls, len(scripts_run(api, "key_create"))), ([], 1), code)
+
+        for code in ("KEY_CREATE_UNKNOWN", "KEY_CREATE_BUSY"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var)
+            api.script["key_create"] = [err(code)] * 3
+            fake = run(var, clock, ticks=6, state=open_state(phase="size", venue_usd=4.37), api=api)
+            self.assertEqual([c["key"] for c in scripts_run(api, "key_create")], [k("apikey", 0)] * 3, code)
+            self.assertEqual((fake.state["api"], len(calls(var, "open")), scripts_run(api, "open")), ("off", 1, []), code)
+
+    def test_28_the_api_opens_only_when_it_sees_the_money_the_browser_saw(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True, equity=1.0)
+        fake = run(var, clock, ticks=12, state=api_state(), api=api)
+        reads = [c["at"] for c in scripts_run(api, "account")]
+        self.assertEqual(len(reads), 3)
+        self.assertTrue(all(b - a >= 900 for a, b in zip(reads, reads[1:])), reads)
+        self.assertEqual(scripts_run(api, "open"), [])
+        self.assertEqual([c["key"] for c in calls(var, "open")], [k("open", 0)])
+        self.assertEqual((fake.dones[-1][0], var.positions_made, fake.state["api"]), ("opened", 1, "off"))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True, equity=3.94)
+        fake = run(var, clock, ticks=3, state=api_state(), api=api)
+        self.assertEqual(scripts_run(api, "open")[0]["args"]["--usd"], "3.54")
+        self.assertEqual(fake.dones[-1][0], "opened")
+
+        for kw, params, note in (({"smallest_usd": "4.5"}, {}, "too_small"), ({}, {"SIZE_USD": 4}, "too_big")):
+            clock = Clock()
+            var = open_var(clock, **kw)
+            api = FakeApi(var, has_key=True)
+            fake = run(var, clock, ticks=3, params=params, state=api_state(), api=api)
+            self.assertEqual((scripts_run(api, "open"), calls(var, "open")), ([], []), note)
+            self.assertEqual(fake.dones[-1][0], note)
+
+        clock = Clock()
+        var = open_var(clock, status="closed")
+        api = FakeApi(var, has_key=True)
+        fake = run(var, clock, ticks=13, state=api_state(), api=api)
+        reads = [c["at"] for c in scripts_run(api, "account")]
+        self.assertEqual(len(reads), 2)
+        self.assertGreaterEqual(reads[1] - reads[0], 3600)
+        self.assertEqual((scripts_run(api, "open"), fake.dones), ([], []))
+
+    def test_29_a_new_open_key_only_when_the_last_one_is_proven_dead(self):
+        for code in ("LEVERAGE_NOT_SET", "LEVERAGE_UNKNOWN", "KEY_REUSED"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, has_key=True)
+            api.script["open"] = [err(code)]
+            fake = run(var, clock, ticks=4, state=api_state(), api=api)
+            self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0), k("apiopen", 1)], code)
+            self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1), code)
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("LEVERAGE_NOT_SET")] * 2
+        fake = run(var, clock, ticks=4, state=api_state(), api=api)
+        self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0), k("apiopen", 1)])
+        self.assertEqual([c["key"] for c in calls(var, "open")], [k("open", 0)])
+        self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("ORDER_REJECTED", reason="risk")] * 3
+        fake = run(var, clock, ticks=5, state=api_state(), api=api)
+        self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", n) for n in range(3)])
+        self.assertEqual(fake.dones[-1][0], "open_failed")
+        self.assertIn("ORDER_REJECTED", fake.dones[-1][1]["why"])
+        self.assertEqual((calls(var, "open"), var.positions_made), ([], 0))
+
+        for code in ("LEVERAGE_NOT_SET", "ORDER_REJECTED", "SIZE_TOO_BIG"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, has_key=True)
+            api.script["open"] = [lost(), err(code)]
+            fake = run(var, clock, ticks=8, state=api_state(), api=api)
+            self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0)] * 2, code)
+            self.assertGreaterEqual(calls(var, "account")[0]["at"] - scripts_run(api, "open")[-1]["at"], 300, code)
+            self.assertEqual(timeline(var), ["account", "open"], code)
+            self.assertEqual((fake.dones[-1][0], var.positions_made), ("opened", 1), code)
+
+        clock = Clock()
+        var = open_var(clock, smallest_usd="3")
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("SIZE_TOO_SMALL", minNotional="5")]
+        fake = run(var, clock, ticks=3, state=api_state(), api=api)
+        self.assertEqual(fake.dones, [("too_small", {"size": 3.93, "smallest": 5.0, "market": "ETH"})])
+
+    def test_30_a_fill_at_another_leverage_counts_as_opened(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+
+        def mismatch(api, args, key):
+            api.place(args, key)
+            var.position["leverage"] = 3
+            return err("LEVERAGE_MISMATCH", fillPrice="3001.5", position=api.position_view())
+        api.script["open"] = [mismatch]
+        fake = run(var, clock, ticks=4, params={"LEVERAGE": 2}, state=api_state(), api=api)
+        self.assertEqual(len(scripts_run(api, "open")), 1)
+        self.assertEqual(fake.dones, [("opened", {"side": "long", "market": "ETH", "size": 7.86, "price": 3001.5,
+                                                  "leverage": 3})])
+        self.assertEqual((calls(var, "open"), var.positions_made), ([], 1))
+
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [err("POSITION_CONFLICT", positionSize="-0.001")]
+        fake = run(var, clock, ticks=4, state=api_state(), api=api)
+        self.assertEqual((len(scripts_run(api, "open")), calls(var, "open")), (1, []))
+        self.assertEqual(fake.dones[-1][0], "opened")
+
+    def test_31_a_submitted_order_keeps_its_key_until_it_fills(self):
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [ok("submitted", orderId="o1", orderStatus="queued")] * 3
+        fake = run(var, clock, ticks=6, state=api_state(), api=api)
+        self.assertEqual([c["key"] for c in scripts_run(api, "open")], [k("apiopen", 0)] * 4)
+        self.assertEqual((fake.dones[-1][0], fake.fails, var.positions_made), ("opened", [], 1))
+        self.assertEqual(calls(var, "open"), [])
+        self.assertEqual(var.calls, [])
 
 if __name__ == "__main__":
     unittest.main()

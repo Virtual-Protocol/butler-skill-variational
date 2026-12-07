@@ -24,6 +24,18 @@ DEPOSIT_RECHECK_S = 900
 MIN_USDC = 1.0
 BASE = 8453
 ARBITRUM = 42161
+SKILL_MIN = (3, 1, 0)
+SCRIPT_TIMEOUT_S = 150
+API_SETTLE_S = 300
+API_READ_TRIES = 3
+KEY_WAIT_LIMIT = 6
+KEY_TRIES = 3
+LEV_MISSES = 2
+MONEY_SEEN = 0.9
+MONEY_WAIT_S = 900
+KEY_MAX = 120
+SCRIPTS = ("account", "key_create", "open", "venue_read")
+SERVER_ACTIONS = frozenset({"apikey", "apikey-finish", "leverage"})
 
 WAIT_CODES = frozenset({"VARIATIONAL_DUTY_BROWSER_RESERVE", "SITE_BROWSER_BUDGET"})
 RETRY_CODES = frozenset({
@@ -34,6 +46,22 @@ SETTLED = frozenset({"done", "not_done", "failed", "rejected", "unknown"})
 WAITING = frozenset({"pending_approval", "queued", "running"})
 RESEND = frozenset({"not_found", "unknown_outcome"})
 
+RESERVE = "VARIATIONAL_DUTY_BROWSER_RESERVE"
+NOT_AUTO = "VARIATIONAL_DUTY_NOT_AUTO"
+READ_RETRY = frozenset({"RATE_LIMITED", "VENUE_DOWN", "VAULT_UNAVAILABLE"})
+KEY_WAITS = frozenset({"pending_owner_approval", "key_running"})
+KEY_RETRY = frozenset({"KEY_CREATE_UNKNOWN", "KEY_CREATE_BUSY", "VAULT_UNAVAILABLE"})
+OPEN_WAITS = frozenset({"pending_owner_approval", "leverage_running"})
+OPEN_NEW_KEY = frozenset({"LEVERAGE_UNKNOWN", "LEVERAGE_NOT_SET", "KEY_REUSED"})
+OPEN_REFUSED = frozenset({"ORDER_REJECTED", "SIZE_TOO_BIG", "SIZE_INVALID"})
+OPEN_OFF = frozenset({
+    "API_MARKET_UNSUPPORTED", "MARKET_UNKNOWN", "MARGIN_MODE_UNSUPPORTED", "MARGIN_MODE_HELD",
+    "MARGIN_MODE_SITE", "ENV_MISMATCH", "WALLET_MISMATCH", "LEVERAGE_UNAVAILABLE", "OWNER_DECLINED",
+    "SIGNER_NOT_CONFIGURED", "SIGNER_OUTDATED", "BAD_ARGS", "IDEMPOTENCY_KEY_REQUIRED", "NO_KEY",
+    "NOT_ON_PATH", "CANNOT_RUN", "BAD_ARGV",
+})
+OPEN_DEAD_KEY = frozenset({"KEY_EXPIRED", "KEY_INVALID", "KEY_SCOPE_READ", "NO_ACCOUNT", "BANNED"})
+
 MARKET_RE = re.compile(r"^[A-Za-z0-9]{1,40}$")
 FEE_RE = re.compile(r"^(\d+(?:\.\d+)?) USDC per deposit or withdrawal$")
 BALANCE_RE = re.compile(r"^(-?\d+(?:\.\d+)?) USDC$")
@@ -41,6 +69,8 @@ POSITION_RE = re.compile(r"^(long|short) -?(\d+(?:\.\d+)?)(?:,|$)")
 ENTRY_RE = re.compile(r"entry \$([\d,]+(?:\.\d+)?)")
 SMALLEST_RE = re.compile(r"smallest (long|short) (\d+(?:\.\d+)?) \S+ \(about \$(\d+(?:\.\d+)?)\)")
 MINIMUM_RE = re.compile(r"below \S+ minimum")
+FRONT_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.S)
+VERSION_RE = re.compile(r"^version:\s*[\"']?(\d+)\.(\d+)\.(\d+)", re.M)
 
 
 def num(value):
@@ -198,9 +228,10 @@ def setup_failed(why):
     bevo.done("setup_failed", why=why[:120])
 
 
-def opened(size, price):
+def opened(size, price, leverage=None):
     put(finished=True)
-    bevo.done("opened", side=SIDE, market=MARKET, size=size, price=price, leverage=int(LEVERAGE))
+    bevo.done("opened", side=SIDE, market=MARKET, size=size, price=price,
+              leverage=int(leverage) if leverage is not None else int(LEVERAGE))
 
 
 def phase_status(phase):
@@ -217,6 +248,7 @@ def phase_status(phase):
 
 
 SENT = {"n": 0}
+READ = {"api": None}
 
 
 def site_call(kind, action, args):
@@ -388,7 +420,7 @@ def check_read(facts, none_yet):
         return
     balance = fact_number(facts, "Balance", BALANCE_RE)
     if balance is not None and balance >= MIN_USDC:
-        put(fee=match.group(1), smallest=smallest, deposited=True, phase="size")
+        put(fee=match.group(1), smallest=smallest, deposited=True, phase="size", venue_usd=balance)
         size_from(facts)
         return
     put(fee=match.group(1), smallest=smallest, phase="bridge")
@@ -519,7 +551,7 @@ def take_deposit(pending, answer):
     if status == "done":
         amount = num(pending["args"]["amount"])
         bevo.notify("deposited", quiet=True, amount=amount, fee=num(get("fee")), market=MARKET)
-        put(phase="size", deposited=True)
+        put(phase="size", deposited=True, venue_usd=round(amount - (num(get("fee")) or 0), 6))
         bevo.status("depositing")
         return
     if status == "unknown":
@@ -547,7 +579,7 @@ def verify_deposit(facts):
         setup_failed("the deposit's result is unclear and Variational shows no balance after an hour")
         return
     bevo.notify("deposited", quiet=True, amount=balance, fee=num(get("fee")), market=MARKET)
-    put(deposited=True, phase="size")
+    put(deposited=True, phase="size", venue_usd=balance)
     size_from(facts)
 
 
@@ -570,6 +602,7 @@ def size_from(facts):
     if balance is None:
         unclear("the Variational balance could not be read")
         return
+    put(venue_usd=balance)
     need = smallest if smallest is not None else num(get("smallest"))
     most = cents_down(balance * SIZE_SHARE * LEVERAGE)
     size = SIZE_USD if SIZE_USD is not None else most
@@ -584,6 +617,10 @@ def size_from(facts):
 
 
 def open_step():
+    if get("api") is None:
+        return key_step()
+    if get("api") == "on":
+        return api_step()
     args = {"market": MARKET, "usd": plain(get("size")), "side": SIDE, "leverage": str(int(LEVERAGE))}
     site_call("open", "open", args)
     return False
@@ -641,6 +678,332 @@ def verify_open(facts):
     bevo.status("opening", side=SIDE, market=MARKET)
 
 
+def skills_dir():
+    return os.environ.get("BEVO_SKILLS_DIR") or ""
+
+
+def script_path(name):
+    return os.path.join(skills_dir(), SITE, "scripts", name + ".mjs")
+
+
+def script(name, args, key=None):
+    argv = ["node", script_path(name)] + list(args)
+    if key is not None:
+        argv += ["--idempotency-key", key]
+        SENT["n"] += 1
+    return bevo.run(argv, timeout=SCRIPT_TIMEOUT_S)
+
+
+def skill_problem():
+    if not skills_dir():
+        return "BEVO_SKILLS_DIR is not set"
+    try:
+        with open(os.path.join(skills_dir(), SITE, "SKILL.md"), encoding="utf-8") as handle:
+            text = handle.read(8192)
+    except OSError:
+        return "the variational skill is not installed"
+    front = FRONT_RE.match(text)
+    match = VERSION_RE.search(front.group(1)) if front else None
+    if not match or tuple(int(part) for part in match.groups()) < SKILL_MIN:
+        return "the variational skill is older than %s" % ".".join(str(part) for part in SKILL_MIN)
+    for name in SCRIPTS:
+        if not os.path.isfile(script_path(name)):
+            return "the variational skill has no %s.mjs" % name
+    return None
+
+
+def server_problem():
+    result = bevo.run(["acp", "site", "list"], timeout=60)
+    if result.ok is not True:
+        return "the site list answered %s" % (result.code or result.status)
+    for site in (result.data or {}).get("sites") or []:
+        if not isinstance(site, dict) or site.get("name") != SITE:
+            continue
+        if site.get("enabled") is not True:
+            return "the server has Variational off"
+        names = {action.get("name") for action in site.get("actions") or [] if isinstance(action, dict)}
+        missing = sorted(SERVER_ACTIONS - names)
+        return "the server has no %s" % ", ".join(missing) if missing else None
+    return "the server lists no Variational site"
+
+
+def api_off(why):
+    put(api="off", api_why=str(why)[:120])
+    bevo.log("trading key path off: %s" % why)
+
+
+def api_read():
+    if READ["api"] is None:
+        READ["api"] = script("account", ["--market", MARKET])
+    return READ["api"]
+
+
+def answer_of(result):
+    return result.code or result.status or "no answer"
+
+
+def data_of(result):
+    return result.data if isinstance(result.data, dict) else {}
+
+
+def key_step():
+    flight = get("api_key")
+    if flight:
+        return run_key(flight)
+    problem = skill_problem() or server_problem()
+    if problem:
+        api_off(problem)
+        return True
+    result = api_read()
+    if result.ok is True and result.status in ("done", "account_pending"):
+        put(api="on")
+        return True
+    if result.ok is False and result.code == "NO_KEY":
+        n, key = new_key("apikey")
+        if len(key) > KEY_MAX:
+            api_off("the key for a trading key is too long")
+            return True
+        flight = {"key": key, "waits": 0, "tries": 0}
+        put(apikey_n=n + 1, api_key=flight)
+        return run_key(flight)
+    api_off("the first account read answered %s" % answer_of(result))
+    return True
+
+
+def run_key(flight):
+    take_key(flight, script("key_create", [], flight["key"]))
+    return False
+
+
+def take_key(flight, result):
+    data = data_of(result)
+    code = result.code
+    if result.ok is True and (result.status == "saved" or
+                              (result.status == "done" and data.get("state") == "exists")):
+        put(api="on", unclear=0)
+        phase_status(get("phase", "size"))
+        return
+    if result.ok is True and result.status in KEY_WAITS:
+        waits = int(flight.get("waits") or 0) + 1
+        if waits >= KEY_WAIT_LIMIT:
+            api_off("the trading key was still waiting after %d tries" % waits)
+        else:
+            put(api_key={**flight, "waits": waits})
+        phase_status(get("phase", "size"))
+        return
+    site_code = data.get("siteCode")
+    if code == "KEY_CREATE_UNAVAILABLE" and site_code == RESERVE:
+        saving_sessions()
+        return
+    if code == "KEY_CREATE_UNAVAILABLE" and site_code == NOT_AUTO:
+        bevo.done("needs_auto")
+        return
+    if code == "DUTY_WALLET_REQUIRED":
+        bevo.done("needs_own_wallet")
+        return
+    if code == "DUTY_NOT_HANDS_FREE":
+        bevo.done("needs_auto")
+        return
+    if result.ok is None or code in KEY_RETRY or \
+            (code == "KEY_CREATE_UNAVAILABLE" and site_code == "VARIATIONAL_DUTY_NOT_RUNNING"):
+        tries = int(flight.get("tries") or 0) + 1
+        if tries >= KEY_TRIES:
+            api_off("making the trading key answered %s %d times" % (answer_of(result), tries))
+        else:
+            put(api_key={**flight, "tries": tries})
+        phase_status(get("phase", "size"))
+        return
+    api_off("making the trading key answered %s" % answer_of(result))
+    phase_status(get("phase", "size"))
+
+
+def api_account(result):
+    if result.ok is True and result.status == "done" and isinstance(result.data, dict):
+        put(api_reads=0)
+        return result.data
+    if result.ok is None or result.status == "account_pending" or result.code in READ_RETRY:
+        n = count("api_reads") + 1
+        put(api_reads=n)
+        if n >= API_READ_TRIES:
+            api_off("the account read answered %s %d times" % (answer_of(result), n))
+        else:
+            phase_status(get("phase", "size"))
+        return None
+    api_off("the account read answered %s" % answer_of(result))
+    return None
+
+
+def api_position(data):
+    market = data.get("market") if isinstance(data.get("market"), dict) else {}
+    position = market.get("position")
+    if isinstance(position, dict) and position.get("side") in ("long", "short"):
+        return position
+    for row in data.get("positions") or []:
+        if isinstance(row, dict) and row.get("side") in ("long", "short") \
+                and str(row.get("symbol") or "").upper() == MARKET + "-PERP":
+            return row
+    return None
+
+
+def api_wait(at):
+    put(wait_until=at)
+    if get("phase") == "open":
+        bevo.status("opening", side=SIDE, market=MARKET, next_at=at)
+    else:
+        bevo.status("depositing", next_at=at)
+
+
+def money_seen(equity):
+    need = max(MIN_USDC, MONEY_SEEN * (num(get("venue_usd")) or 0))
+    if equity >= need:
+        put(money_reads=0)
+        return True
+    n = count("money_reads") + 1
+    put(money_reads=n)
+    if n >= API_READ_TRIES:
+        api_off("the trading key sees $%s, less than the $%s Variational showed" % (plain(equity), plain(need)))
+        return False
+    api_wait(time.time() + MONEY_WAIT_S)
+    return False
+
+
+def api_size(equity, smallest):
+    most = cents_down(equity * SIZE_SHARE * LEVERAGE)
+    size = SIZE_USD if SIZE_USD is not None else most
+    need = smallest if smallest is not None else num(get("smallest"))
+    if need is None or size < need:
+        bevo.done("too_small", size=size, smallest=need, market=MARKET)
+        return None
+    if size > most:
+        bevo.done("too_big", size=size, funds=equity, leverage=int(LEVERAGE))
+        return None
+    return size
+
+
+def api_step():
+    result = api_read()
+    flight = get("api_open")
+    if flight:
+        held_now = api_position(data_of(result)) if result.ok is True and result.status == "done" else None
+        if held_now:
+            opened(get("size"), num(held_now.get("entryPrice")))
+            return False
+        return api_open_step(flight)
+    data = api_account(result)
+    if data is None:
+        return get("api") == "off"
+    held_now = api_position(data)
+    if held_now:
+        opened(get("size"), num(held_now.get("entryPrice")))
+        return False
+    market = data.get("market") if isinstance(data.get("market"), dict) else {}
+    if not market.get("asset"):
+        api_off("the trading key does not trade %s" % MARKET)
+        return True
+    if market.get("status") in ("closed", "halted") or market.get("closeOnly") is True:
+        market_closed()
+        return False
+    equity = num((data.get("account") or {}).get("equity"))
+    if equity is None:
+        api_off("the account read gave no equity")
+        return True
+    if count("apiopen_n") == 0 and not money_seen(equity):
+        return get("api") == "off"
+    size = api_size(equity, num(market.get("minNotional")))
+    if size is None:
+        return False
+    n, key = new_key("apiopen")
+    if len(key) > KEY_MAX:
+        api_off("the open key is too long")
+        return True
+    put(apiopen_n=n + 1, size=size, phase="open", api_open={"key": key, "at": time.time(), "sent": False})
+    return api_open_step(get("api_open"))
+
+
+def api_open_step(flight):
+    flight = {**flight, "at": time.time()}
+    put(api_open=flight)
+    args = ["--market", MARKET, "--side", SIDE, "--usd", plain(get("size")), "--leverage", str(int(LEVERAGE))]
+    take_api_open(flight, script("open", args, flight["key"]))
+    return False
+
+
+def settle_then_browser(flight, why):
+    at = float(flight.get("at") or time.time()) + API_SETTLE_S
+    put(api="off", api_why=str(why)[:120], api_open={**flight, "sent": True}, phase="verify_open", wait_until=at)
+    bevo.log("trading key open %s: %s; reading the account in the browser" % (flight["key"], why))
+    bevo.status("opening", side=SIDE, market=MARKET, next_at=at)
+
+
+def take_api_open(flight, result):
+    data = data_of(result)
+    code = result.code
+    position = data.get("position") if isinstance(data.get("position"), dict) else {}
+    if result.ok is True and result.status == "done":
+        opened(get("size"), num(data.get("fillPrice")) or num(position.get("entryPrice")))
+        return
+    if result.ok is True and result.status in OPEN_WAITS:
+        bevo.status("opening", side=SIDE, market=MARKET)
+        return
+    why = "%s: %s" % (answer_of(result), result.message or "")
+    site_code = data.get("siteCode")
+    if result.ok is False:
+        if code == "LEVERAGE_UNAVAILABLE" and site_code == RESERVE:
+            saving_sessions()
+            return
+        if (code == "LEVERAGE_UNAVAILABLE" and site_code == NOT_AUTO) or code == "DUTY_NOT_HANDS_FREE":
+            bevo.done("needs_auto")
+            return
+        if code in ("DUTY_WALLET_REQUIRED", "LEVERAGE_NOT_ALLOWED"):
+            bevo.done("needs_own_wallet")
+            return
+        if code in ("MARKET_CLOSED", "MARKET_CLOSE_ONLY"):
+            market_closed()
+            return
+        if code == "SIZE_TOO_SMALL":
+            bevo.done("too_small", size=get("size"), smallest=num(data.get("minNotional")), market=MARKET)
+            return
+        if code == "LEVERAGE_MISMATCH":
+            opened(get("size"), num(data.get("fillPrice")) or num(position.get("entryPrice")),
+                   num(position.get("leverage")))
+            return
+        if code == "POSITION_CONFLICT":
+            opened(get("size"), None)
+            return
+        if code in OPEN_DEAD_KEY or (flight.get("sent") and (code in OPEN_OFF or code in OPEN_NEW_KEY
+                                                            or code in OPEN_REFUSED)):
+            settle_then_browser(flight, why)
+            return
+        if code in OPEN_OFF:
+            put(api_open=None, phase="open")
+            api_off("the open answered %s" % why)
+            bevo.status("opening", side=SIDE, market=MARKET)
+            return
+        if code in OPEN_NEW_KEY:
+            misses = count("lev_misses") + 1
+            put(lev_misses=misses, api_open=None, phase="open")
+            bevo.log("trading key open %s: %s" % (flight["key"], why))
+            if misses >= LEV_MISSES:
+                api_off("the leverage step failed %d times: %s" % (misses, why))
+            bevo.status("opening", side=SIDE, market=MARKET)
+            return
+        if code in OPEN_REFUSED:
+            put(api_open=None)
+            bevo.log("trading key open %s: %s" % (flight["key"], why))
+            open_refused(why)
+            return
+    put(api_open={**flight, "sent": True})
+    unclear("trading key open %s answered %s" % (flight["key"], why[:200]))
+
+
+def size_step():
+    if get("api") is None:
+        return key_step()
+    if get("api") == "on":
+        return api_step()
+    return check_step()
+
+
 TAKERS = {
     "read": take_read,
     "signup": take_signup,
@@ -653,7 +1016,7 @@ STEPS = {
     "signup": signup_step,
     "bridge": bridge_step,
     "deposit": deposit_step,
-    "size": check_step,
+    "size": size_step,
     "verify_deposit": check_step,
     "open": open_step,
     "verify_open": check_step,
@@ -662,6 +1025,7 @@ STEPS = {
 
 def step():
     SENT["n"] = 0
+    READ["api"] = None
     for _ in range(CHAIN_STEPS):
         if SENT["n"] or not advance():
             return
