@@ -28,7 +28,8 @@
     "additionalProperties": false,
     "required": [
       "MARKET",
-      "SIDE"
+      "SIDE",
+      "VARIATIONAL_SCRIPTS"
     ],
     "properties": {
       "MARKET": {
@@ -55,6 +56,11 @@
         "type": "number",
         "minimum": 1,
         "description": "Optional position size in dollars, at most about 90% of fundUsdc x LEVERAGE. Leave it out when the owner names only the money ($5 on ETH): that is fundUsdc"
+      },
+      "VARIATIONAL_SCRIPTS": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Full path of the variational skill's scripts folder: what echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts prints."
       }
     }
   },

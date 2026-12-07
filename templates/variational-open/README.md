@@ -12,21 +12,23 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 ## Filing
 
 ```json
-{"recipe": "variational-open@3.1.0", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
- "wallet": "new", "fundUsdc": 5, "autoExecute": true,
+{"recipe": "variational-open@3.1.1", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1,
+ "VARIATIONAL_SCRIPTS": "<full path>"}, "wallet": "new", "fundUsdc": 5, "autoExecute": true,
  "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
 ```
 
-- `recipe` is the ref `recipe_search "variational"` returns. No `code` and no `brief`: a brief
-  rewrites the template, and the rewrite is refused.
+- `recipe` is the ref `recipe_search "variational"` returns. No `code`, no `brief`: a rewrite
+  is refused.
 - `"wallet": "new"`, `fundUsdc` (USDC on Base) and `"autoExecute": true`, every time. No
   `spendBasis`, no start card. Variational refuses a duty on the main wallet.
 - `fundUsdc` is exactly the money the owner named. "$5 on ETH" is `fundUsdc: 5` with no
-  `SIZE_USD`: the position is 90% of what lands on Variational, times `LEVERAGE` (if $4.87
-  lands after the move and the fee, it opens $4.38 at 1x).
+  `SIZE_USD`: the position is 90% of what lands on Variational, times `LEVERAGE` ($4.87
+  landed opens $4.38 at 1x).
 - `SIZE_USD` only when the owner names a position size ("a $15 position with $10 at 2x"),
   at most about 90% of `fundUsdc` × `LEVERAGE`.
 - `LEVERAGE` 1 unless the owner names one, at most 5.
+- `VARIATIONAL_SCRIPTS` is what `echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts`
+  prints. Wrong or missing, it opens in the browser.
 - A 5-minute timer. A quiet tick opens no browser session.
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
   that wallet up on Variational, which accepts Variational's Terms; the wallet's balance is the

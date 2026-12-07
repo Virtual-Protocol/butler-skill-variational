@@ -72,6 +72,7 @@ SMALLEST_RE = re.compile(r"smallest (long|short) (\d+(?:\.\d+)?) \S+ \(about \$(
 MINIMUM_RE = re.compile(r"below \S+ minimum")
 FRONT_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---", re.S)
 VERSION_RE = re.compile(r"^version:\s*[\"']?(\d+)\.(\d+)\.(\d+)", re.M)
+NAME_RE = re.compile(r"^name:\s*[\"']?variational[\"']?\s*$", re.M)
 
 
 def num(value):
@@ -688,12 +689,12 @@ def verify_open(facts):
     bevo.status("opening", side=SIDE, market=MARKET)
 
 
-def skills_dir():
-    return os.environ.get("BEVO_SKILLS_DIR") or ""
+def scripts_dir():
+    return str(PARAMS.get("VARIATIONAL_SCRIPTS") or "").strip().rstrip("/")
 
 
 def script_path(name):
-    return os.path.join(skills_dir(), SITE, "scripts", name + ".mjs")
+    return os.path.join(scripts_dir(), name + ".mjs")
 
 
 def script(name, args, key=None):
@@ -706,20 +707,27 @@ def script(name, args, key=None):
 
 
 def skill_problem():
-    if not skills_dir():
-        return "BEVO_SKILLS_DIR is not set"
+    folder = scripts_dir()
+    if not folder:
+        return "VARIATIONAL_SCRIPTS is not set"
+    if not os.path.isabs(folder):
+        return "VARIATIONAL_SCRIPTS is not a full path"
+    if folder.split("/")[-2:] != [SITE, "scripts"]:
+        return "VARIATIONAL_SCRIPTS does not end in variational/scripts"
     try:
-        with open(os.path.join(skills_dir(), SITE, "SKILL.md"), encoding="utf-8") as handle:
+        for name in SCRIPTS:
+            if not os.path.isfile(script_path(name)):
+                return "VARIATIONAL_SCRIPTS has no %s.mjs" % name
+        with open(os.path.join(os.path.dirname(folder), "SKILL.md"), encoding="utf-8") as handle:
             text = handle.read(8192)
-    except OSError:
-        return "the variational skill is not installed"
+    except (OSError, ValueError):
+        return "the variational skill's SKILL.md could not be read"
     front = FRONT_RE.match(text)
-    match = VERSION_RE.search(front.group(1)) if front else None
+    if not front or not NAME_RE.search(front.group(1)):
+        return "the SKILL.md beside VARIATIONAL_SCRIPTS is not the variational skill"
+    match = VERSION_RE.search(front.group(1))
     if not match or tuple(int(part) for part in match.groups()) < SKILL_MIN:
         return "the variational skill is older than %s" % ".".join(str(part) for part in SKILL_MIN)
-    for name in SCRIPTS:
-        if not os.path.isfile(script_path(name)):
-            return "the variational skill has no %s.mjs" % name
     return None
 
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.1
+
+- The `variational-open` template takes the skill's scripts folder as a setting,
+  `VARIATIONAL_SCRIPTS` (what `echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts`
+  prints), instead of reading `BEVO_SKILLS_DIR`. The hub validator refuses that env read.
+- The trading key path runs only when the setting is a full path ending in
+  `variational/scripts`, the four scripts are there, and the `SKILL.md` beside it is the
+  `variational` skill at 3.1.0 or later. Anything else turns only that path off: the duty
+  opens in the browser, as before 3.1.0.
+
 ## 3.1.0
 
 - The `variational-open` template now opens through the Builder API when the duty can make a

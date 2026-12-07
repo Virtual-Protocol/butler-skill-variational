@@ -63,6 +63,9 @@ are refused (`VARIATIONAL_DUTY_BROWSER_RESERVE`). `close`, `cancel` and `withdra
 ## The template's API open
 
 From 3.1.0 the `variational-open` template opens through a trading key when it can.
+File it with `VARIATIONAL_SCRIPTS` set to what
+`echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts` prints. A missing or wrong path only
+turns the trading key path off: the duty then opens in the browser.
 
 - After the deposit it checks that this skill is 3.1.0 or later and that the server has the
   `apikey`, `apikey-finish` and `leverage` cards. Then it reads the account with

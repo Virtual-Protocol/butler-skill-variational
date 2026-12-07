@@ -204,8 +204,10 @@ class Variational:
 
 class FakeApi:
     def __init__(self, var, has_key=False, equity=None, version="3.1.0", scripts=API_SCRIPTS,
-                 actions=("apikey", "apikey-finish", "apikey-revoke", "leverage"), enabled=True):
+                 actions=("apikey", "apikey-finish", "apikey-revoke", "leverage"), enabled=True,
+                 skill="variational", folder="variational"):
         self.var, self.has_key, self.equity = var, has_key, equity
+        self.skill, self.folder = skill, folder
         self.version, self.scripts, self.actions, self.enabled = version, scripts, actions, enabled
         self.script, self.calls, self.orders, self.site_lists = {}, [], {}, 0
 
@@ -368,24 +370,26 @@ PARAMS = {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1}
 
 
 def skills_folder(root, api):
-    folder = pathlib.Path(root, "variational")
+    folder = pathlib.Path(root, api.folder)
     (folder / "scripts").mkdir(parents=True)
-    (folder / "SKILL.md").write_text("---\nname: variational\ndescription: \"x\"\nversion: %s\n---\n\nbody\n" % api.version)
+    (folder / "SKILL.md").write_text("---\nname: %s\ndescription: \"x\"\nversion: %s\n---\n\nbody\n"
+                                     % (api.skill, api.version))
     for name in api.scripts:
         (folder / "scripts" / (name + ".mjs")).write_text("")
+    return str(folder / "scripts")
 
 
-def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None):
+def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None, trail=""):
     fake = FakeBevo(var, clock, ticks, state if state is not None else {})
     old_bevo, saved = sys.modules.get("bevo"), os.environ.get("PARAMS")
-    old_skills = os.environ.pop("BEVO_SKILLS_DIR", None)
     sys.modules["bevo"] = fake
-    os.environ["PARAMS"] = json.dumps(raw_params if raw_params is not None else {**PARAMS, **(params or {})})
     with tempfile.TemporaryDirectory() as root:
+        given = {}
         if api is not None:
-            skills_folder(root, api)
+            given["VARIATIONAL_SCRIPTS"] = skills_folder(root, api) + trail
             fake.api, fake.skills = api, root
-            os.environ["BEVO_SKILLS_DIR"] = root
+        given = {**PARAMS, **given, **(params or {})}
+        os.environ["PARAMS"] = json.dumps(raw_params if raw_params is not None else given)
         try:
             with mock.patch("time.time", clock.now):
                 exec(compile(DUTY.read_text(), str(DUTY), "exec"), {"__name__": "__main__"})
@@ -396,9 +400,6 @@ def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None
                 os.environ.pop("PARAMS", None)
             else:
                 os.environ["PARAMS"] = saved
-            os.environ.pop("BEVO_SKILLS_DIR", None)
-            if old_skills is not None:
-                os.environ["BEVO_SKILLS_DIR"] = old_skills
             if old_bevo is None:
                 sys.modules.pop("bevo", None)
             else:
@@ -800,7 +801,10 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertEqual(used_status, set(RECIPE["status"]))
         self.assertEqual(used_notes, set(RECIPE["notes"]))
         self.assertEqual(set(re.findall(r'PARAMS\.get\("(\w+)"\)', code)), set(RECIPE["params"]["properties"]))
-        self.assertEqual(RECIPE["params"]["required"], ["MARKET", "SIDE"])
+        self.assertEqual(RECIPE["params"]["required"], ["MARKET", "SIDE", "VARIATIONAL_SCRIPTS"])
+        self.assertNotIn("BEVO_SKILLS_DIR", code)
+        self.assertEqual([line for line in code.splitlines() if "os.environ" in line],
+                         ['PARAMS = json.loads(os.environ.get("PARAMS") or "{}")'])
         self.assertNotIn("version", RECIPE)
         self.assertEqual(RECIPE["id"], FOLDER.name)
         self.assertEqual({key.split(":")[2] for key in RECIPE["keys"]},
@@ -1076,11 +1080,47 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertEqual([c["name"] for c in api.calls], ["account"])
         self.assertEqual((len(calls(var, "open")), fake.state["api"]), (1, "off"))
 
+        for params, why in (({}, "not set"), ({"VARIATIONAL_SCRIPTS": "/no/such/variational/scripts"}, "no account.mjs")):
+            clock = Clock()
+            var = Variational(clock, signed_up=True)
+            fake = run(var, clock, params=params)
+            self.assertEqual(timeline(var), ["account", "bridge", "deposit", "account", "open"], why)
+            self.assertEqual(fake.state["api"], "off", why)
+            self.assertIn(why, fake.state["api_why"])
+
+    def test_35_a_missing_or_wrong_scripts_setting_turns_only_the_api_off(self):
+        for kw, params, why in (({}, {"VARIATIONAL_SCRIPTS": None}, "is not set"),
+                                ({}, {"VARIATIONAL_SCRIPTS": ""}, "is not set"),
+                                ({}, {"VARIATIONAL_SCRIPTS": "skills/variational/scripts"}, "not a full path"),
+                                ({"folder": "other"}, {}, "variational/scripts"),
+                                ({"skill": "outcome-xyz"}, {}, "not the variational skill"),
+                                ({"version": "3.0.4"}, {}, "older than 3.1.0"),
+                                ({"scripts": ("account", "key_create", "open")}, {}, "venue_read.mjs")):
+            for state, first in ((open_state(phase="size", venue_usd=4.37), ["account", "open"]),
+                                 (None, ["account", "bridge", "deposit", "account", "open"])):
+                clock = Clock()
+                var = Variational(clock, signed_up=True) if state is None else open_var(clock)
+                api = FakeApi(var, **kw)
+                fake = run(var, clock, ticks=14, params=params, state=state, api=api)
+                self.assertEqual((api.calls, api.site_lists), ([], 0), why)
+                self.assertEqual(timeline(var), first, why)
+                self.assertEqual((fake.dones[-1][0], fake.state["api"], var.positions_made), ("opened", "off", 1), why)
+                self.assertIn(why, fake.state["api_why"])
+                self.assertEqual(fake.fails, [], why)
+
         clock = Clock()
-        var = Variational(clock, signed_up=True)
-        fake = run(var, clock)
-        self.assertEqual(timeline(var), ["account", "bridge", "deposit", "account", "open"])
-        self.assertEqual(fake.state["api"], "off")
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        fake = run(var, clock, ticks=3, params={"VARIATIONAL_SCRIPTS": None}, state=open_state(), api=api)
+        self.assertEqual((api.calls, len(calls(var, "open")), fake.dones[-1][0]), ([], 1, "opened"))
+
+        for trail in ("/", "//"):
+            clock = Clock()
+            var = open_var(clock)
+            api = FakeApi(var, has_key=True)
+            fake = run(var, clock, ticks=3, state=api_state(), api=api, trail=trail)
+            self.assertEqual([c["name"] for c in api.calls], ["account", "open"], trail)
+            self.assertEqual((calls(var, "open"), fake.dones[-1][0]), ([], "opened"), trail)
 
     def test_27_a_busy_browser_budget_waits_and_keeps_the_same_key(self):
         clock = Clock()
