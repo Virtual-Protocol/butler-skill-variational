@@ -801,6 +801,19 @@ class DeadKeyPrecheckTests(Base):
         out = self.dead(read=dead_facts(withdrawable="0.004 USDC", balance="0.004 USDC"))
         self.assertEqual((out["positions"], out["orders"], out["held"], out["freeUsd"]), ([], [], [], 0))
 
+    def test_small_held_cash_needs_a_small_balance_too(self):
+        for name, read in (("cash not released", dead_facts(withdrawable="0.5 USDC", balance="10 USDC")),
+                           ("balance missing", dead_facts(withdrawable="0.5 USDC", balance=None)),
+                           ("balance unknown", dead_facts(withdrawable="0.5 USDC", balance="unknown USDC"))):
+            with self.subTest(case=name):
+                self.fresh_home()
+                out = self.dead(read=read)
+                self.assert_closable(out)
+                self.assertEqual(out["held"], [])
+        self.fresh_home()
+        out = self.dead(read=dead_facts(withdrawable="0.5 USDC", balance="0.5 USDC"))
+        self.assertEqual((out["positions"], out["held"]), ([], [v.held_row(0.5)]))
+
     def test_fresh_small_cash_is_held(self):
         out = self.dead(read=dead_facts(withdrawable="0.5 USDC"))
         self.assertEqual(out["positions"], [])

@@ -10,6 +10,8 @@
 - A finished or pending account read no longer replaces a saved money step (withdraw, close,
   cancel) whose result is not known yet, for example when its status could not be looked up. The
   "withdrawal unconfirmed" guard therefore survives the read.
+- Small cash under the withdrawal minimum is shown as held only when `Balance` is under that
+  minimum too. Withdrawable 0.5 with Balance 10 is the closable account row, not "held $0.50".
 
 ## 3.1.2
 

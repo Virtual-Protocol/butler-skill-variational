@@ -602,6 +602,9 @@ def dead_key_read(venue, state, body):
     fee = fact_number(facts, "Transfer fee")
     if fee is None or fee < 0 or withdrawable >= min_cash(fee):
         return None
+    balance = fact_number(facts, "Balance")
+    if balance is None or abs(balance) >= min_cash(fee):
+        return None
     return 0.0, [], [held_row(withdrawable)]
 
 
