@@ -104,6 +104,22 @@
 - In a duty, API trades follow the server's duty rules: its own wallet only
   (`DUTY_WALLET_REQUIRED`) and live with auto-execute (`DUTY_NOT_HANDS_FREE`); close and cancel
   need only its own wallet. `key_create.mjs` also works in a vault the phone has not restored yet.
+
+## 2.3.4
+
+- `variational-open`: files with a 1-minute timer instead of 5. It still sends one step a tick,
+  so a new wallet opens in about 10 minutes instead of about 40. A quiet tick opens no browser
+  session, so the browser sessions used stay the same.
+- After an unclear answer it waits 5 minutes before it tries again, so 6 unclear answers in a
+  row still take about 30 minutes before it gives up, as with the 5-minute timer.
+
+## 2.3.3
+
+- `variational-open`: the status that waits out the owner's browser allowance
+  (`VARIATIONAL_DUTY_BROWSER_RESERVE`, `SITE_BROWSER_BUDGET`) is now `browser_limit`,
+  "Browser limit reached · next try {next}". It used to read "Variational busy", which sent
+  testers looking at Variational when the limit was the owner's own daily browser sessions.
+
 ## 2.3.2
 
 - `variational-open`: `market_closed`, `saving_sessions`, the fee retry and the deposit recheck

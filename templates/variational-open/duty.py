@@ -22,6 +22,7 @@ FEE_RETRY_S = 1800
 BRIDGE_WAIT_S = 3600
 DEPOSIT_WAIT_S = 3600
 DEPOSIT_RECHECK_S = 900
+UNCLEAR_WAIT_S = 300
 MIN_USDC = 1.0
 BASE = 8453
 ARBITRUM = 42161
@@ -209,9 +210,12 @@ def unclear(what):
     n = count("unclear") + 1
     put(unclear=n)
     bevo.log("%s (%d in a row)" % (what, n))
-    bevo.status("unclear")
     if n >= UNCLEAR_LIMIT:
         bevo.fail("Variational gave no clear answer %d times in a row: %s" % (n, what))
+        return
+    at = time.time() + UNCLEAR_WAIT_S
+    put(wait_until=at)
+    bevo.status("unclear", next_at=at)
 
 
 def market_closed():
@@ -220,10 +224,10 @@ def market_closed():
     bevo.status("market_closed", market=MARKET, next_at=at)
 
 
-def saving_sessions():
+def browser_limit():
     at = time.time() + WAIT_LONG_S
     put(wait_until=at)
-    bevo.status("saving_sessions", next_at=at)
+    bevo.status("browser_limit", next_at=at)
 
 
 def setup_failed(why):
@@ -313,7 +317,7 @@ def refused(pending, code, why):
     bevo.log("%s %s refused: %s" % (pending["action"], pending["key"], why))
     if code in WAIT_CODES:
         put(pending={**pending, "resend": True})
-        saving_sessions()
+        browser_limit()
     elif code in RETRY_CODES:
         put(pending={**pending, "resend": True})
         phase_status(pending["phase"])
@@ -348,7 +352,7 @@ def refused_for_good(kind, why):
 def soft_failure(answer):
     code = answer.get("code")
     if code in WAIT_CODES:
-        saving_sessions()
+        browser_limit()
         return True
     return code in RETRY_CODES
 
@@ -814,7 +818,7 @@ def take_key(flight, result):
         return
     site_code = data.get("siteCode")
     if code == "KEY_CREATE_UNAVAILABLE" and site_code == RESERVE:
-        saving_sessions()
+        browser_limit()
         return
     if code == "KEY_CREATE_UNAVAILABLE" and site_code == NOT_AUTO:
         bevo.done("needs_auto")
@@ -972,7 +976,7 @@ def take_api_open(flight, result):
     site_code = data.get("siteCode")
     if result.ok is False:
         if code == "LEVERAGE_UNAVAILABLE" and site_code == RESERVE:
-            saving_sessions()
+            browser_limit()
             return
         if (code == "LEVERAGE_UNAVAILABLE" and site_code == NOT_AUTO) or code == "DUTY_NOT_HANDS_FREE":
             bevo.done("needs_auto")

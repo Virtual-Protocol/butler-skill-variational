@@ -271,8 +271,9 @@ class FakeApi:
 
 
 class FakeBevo(types.ModuleType):
-    def __init__(self, var, clock, ticks, state):
+    def __init__(self, var, clock, ticks, state, tick_s=TICK_S):
         super().__init__("bevo")
+        self.tick_s = tick_s
         self.SERVICE_ID = SERVICE
         self.BevoError = BevoError
         self.SITE_PENDING = frozenset({"pending_approval", "queued", "running"})
@@ -346,7 +347,7 @@ class FakeBevo(types.ModuleType):
 
     def ticks(self):
         for _ in range(self.n_ticks):
-            self.clock.at += TICK_S
+            self.clock.at += self.tick_s
             yield object()
 
     def status(self, next, last=None, next_at=None, **values):
@@ -379,8 +380,8 @@ def skills_folder(root, api):
     return str(folder / "scripts")
 
 
-def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None, trail=""):
-    fake = FakeBevo(var, clock, ticks, state if state is not None else {})
+def run(var, clock, ticks=12, params=None, state=None, raw_params=None, api=None, trail="", tick_s=TICK_S):
+    fake = FakeBevo(var, clock, ticks, state if state is not None else {}, tick_s)
     old_bevo, saved = sys.modules.get("bevo"), os.environ.get("PARAMS")
     sys.modules["bevo"] = fake
     with tempfile.TemporaryDirectory() as root:
@@ -748,7 +749,7 @@ class VariationalOpenTest(unittest.TestCase):
         opens = calls(var, "open")
         self.assertEqual([c["key"] for c in opens], [k("open", 0), k("open", 0)])
         self.assertGreaterEqual(opens[1]["at"] - opens[0]["at"], 3600)
-        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertIn("browser_limit", [s for s, _ in fake.statuses])
         self.assertEqual(fake.fails, [])
 
         clock = Clock()
@@ -1131,7 +1132,7 @@ class VariationalOpenTest(unittest.TestCase):
         made = scripts_run(api, "key_create")
         self.assertEqual([c["key"] for c in made], [k("apikey", 0)] * 2)
         self.assertGreaterEqual(made[1]["at"] - made[0]["at"], 3600)
-        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertIn("browser_limit", [s for s, _ in fake.statuses])
         self.assertEqual((calls(var, "open"), fake.dones[-1][0], var.positions_made), ([], "opened", 1))
 
         clock = Clock()
@@ -1142,7 +1143,7 @@ class VariationalOpenTest(unittest.TestCase):
         opens = scripts_run(api, "open")
         self.assertEqual([c["key"] for c in opens], [k("apiopen", 0)] * 2)
         self.assertGreaterEqual(opens[1]["at"] - opens[0]["at"], 3600)
-        self.assertIn("saving_sessions", [s for s, _ in fake.statuses])
+        self.assertIn("browser_limit", [s for s, _ in fake.statuses])
         self.assertEqual((calls(var, "open"), fake.dones[-1][0], fake.state["api"]), ([], "opened", "on"))
 
         for code, siteCode, note in (("KEY_CREATE_UNAVAILABLE", "VARIATIONAL_DUTY_NOT_AUTO", "needs_auto"),
@@ -1284,6 +1285,16 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertEqual(calls(var, "open"), [])
         self.assertEqual(var.calls, [])
 
+        clock = Clock()
+        var = open_var(clock)
+        api = FakeApi(var, has_key=True)
+        api.script["open"] = [ok("submitted", orderId="o1", orderStatus="queued"), lost(), err("ORDER_UNKNOWN")]
+        fake = run(var, clock, ticks=20, state=api_state(), api=api, tick_s=60)
+        opens = scripts_run(api, "open")
+        self.assertEqual([c["key"] for c in opens], [k("apiopen", 0)] * 4)
+        self.assertTrue(all(b["at"] - a["at"] >= 300 for a, b in zip(opens, opens[1:])), [c["at"] for c in opens])
+        self.assertEqual((fake.dones[-1][0], fake.fails, var.positions_made, var.calls), ("opened", [], 1, []))
+
     def test_32_a_restart_after_a_killed_api_open_never_opens_in_the_browser(self):
         codes = ("API_MARKET_UNSUPPORTED", "MARKET_UNKNOWN", "MARGIN_MODE_UNSUPPORTED", "MARGIN_MODE_HELD",
                  "MARGIN_MODE_SITE", "ENV_MISMATCH", "WALLET_MISMATCH", "LEVERAGE_UNAVAILABLE", "OWNER_DECLINED",
@@ -1361,6 +1372,32 @@ class VariationalOpenTest(unittest.TestCase):
         self.assertGreaterEqual(reads[1] - reads[0], 300)
         self.assertEqual((calls(var, "open"), var.positions_made), ([], 1))
         self.assertEqual(fake.dones[-1][0], "opened")
+
+    def test_36_a_one_minute_timer_opens_a_new_wallet_in_about_ten_minutes(self):
+        clock = Clock()
+        var = Variational(clock)
+        start = clock.now()
+        fake = run(var, clock, ticks=12, tick_s=60)
+        self.assertEqual(timeline(var), ["account", "signup", "account", "bridge", "deposit", "account", "open"])
+        self.assertLessEqual(calls(var, "open")[0]["at"] - start, 600)
+        self.assertEqual(fake.dones[-1][0], "opened")
+        self.assertClean(var, fake)
+
+    def test_37_an_unclear_answer_waits_five_minutes_on_a_one_minute_timer(self):
+        clock = Clock()
+        var = Variational(clock)
+        var.script["account"] = [{"status": "not_done", "summary": "could not read Variational: timeout"}]
+        fake = run(var, clock, ticks=4, tick_s=60)
+        self.assertEqual([c["key"] for c in calls(var, "account")], [k("read", 0)])
+        clock = Clock()
+        var = Variational(clock)
+        var.script["account"] = [{"status": "not_done", "summary": "could not read Variational: timeout"}]
+        fake = run(var, clock, ticks=5, tick_s=60)
+        reads = calls(var, "account")
+        self.assertEqual([c["key"] for c in reads], [k("read", 0), k("read", 1)])
+        self.assertGreaterEqual(reads[1]["at"] - reads[0]["at"], 300)
+        self.assertEqual(fake.fails, [])
+
 
 if __name__ == "__main__":
     unittest.main()

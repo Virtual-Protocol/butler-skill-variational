@@ -12,9 +12,9 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 ## Filing
 
 ```json
-{"recipe": "variational-open@3.1.1", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1,
+{"recipe": "variational-open@3.1.2", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1,
  "VARIATIONAL_SCRIPTS": "<full path>"}, "wallet": "new", "fundUsdc": 5, "autoExecute": true,
- "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
+ "triggers": [{"kind": "timer", "intervalSeconds": 60}]}
 ```
 
 - `recipe` is the ref `recipe_search "variational"` returns. No `code`, no `brief`: a rewrite
@@ -29,7 +29,7 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 - `LEVERAGE` 1 unless the owner names one, at most 5.
 - `VARIATIONAL_SCRIPTS` is what `echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts`
   prints. Wrong or missing, it opens in the browser.
-- A 5-minute timer. A quiet tick opens no browser session.
+- A 1-minute timer. A quiet tick opens no browser session.
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
   that wallet up on Variational, which accepts Variational's Terms; the wallet's balance is the
   most it can lose.
