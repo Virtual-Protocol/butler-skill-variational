@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.0.4
+
+- If the delete's key read fails because the trading key ended or Variational no longer knows
+  it (`KEY_EXPIRED`, `KEY_INVALID`), the delete reads the account in the browser
+  (`acp site variational account`) and cancels, closes and withdraws there, one step per pass.
+  Before, it waited 24 hours for "Delete anyway".
+- The check before the delete files nothing on a dead key. It shows one account row to close,
+  and shows the account empty only after a browser read under 10 minutes old found no
+  position, no resting order (the new `Orders` fact) and no cash above the withdrawal minimum.
+- Positions and orders come only from the browser read. It never falls back to the balance
+  row. A read that is missing a fact or says `unknown` files nothing and waits.
+- Every other key read failure still makes the delete wait.
+
 ## 3.0.3
 
 - Deleting a duty now reads its Variational account through the duty wallet's trading key

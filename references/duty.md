@@ -79,8 +79,10 @@ If a market is closed, its close waits until the market opens.
 
 When the duty wallet has a trading key, the delete reads the account through that key
 (`scripts/venue_read.mjs`) and cancels and closes through it (`cancel.mjs`, `close.mjs`). The
-withdraw is still the `acp site variational withdraw` card. If the key read fails, the delete
-waits; it never falls back to an older balance.
+withdraw is still the `acp site variational withdraw` card. If the key read fails because the key
+ended or Variational no longer knows it, the delete reads the account in the browser
+(`acp site variational account`) and cancels, closes and withdraws there. It never falls back to
+the balance row. Any other failed key read makes the delete wait.
 
 ## Points and the airdrop
 

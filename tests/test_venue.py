@@ -44,6 +44,23 @@ def facts(withdrawable="12.5 USDC", fee="0.1 USDC per deposit or withdrawal", ac
     return {"idempotencyKey": "read-key", "status": "done", "ok": True, "facts": data}
 
 
+ETH_FACT = (
+    "long 0.01, entry $3,000.00, mark $3,100.00, value $1,031.50, PnL +$1.00, liquidation none, "
+    "cross (shares the account balance), 5x, take profit none, stop loss none"
+)
+
+
+def dead_facts(positions=(), orders="none", withdrawable="0.00 USDC", fee="0.1 USDC per deposit or withdrawal", key="read-key"):
+    data = {"Balance": "12.5 USDC", "Withdrawable": withdrawable, "Transfer fee": fee}
+    for market, text in positions:
+        data["Position " + market] = text
+    if not positions:
+        data["Positions"] = "none"
+    if orders is not None:
+        data["Orders"] = orders
+    return {"idempotencyKey": key, "status": "done", "ok": True, "facts": data}
+
+
 NO_JSON = object()
 NO_KEY = {"ok": True, "status": "no_key", "data": {"wallet": ADDRESS, "vaultState": "not_found"}, "error": None}
 
@@ -101,6 +118,7 @@ class Fake:
         self.steps = steps or {}
         self.api = NO_KEY if api is None else api
         self.api_steps = api_steps or {}
+        self.status_bodies = {}
         self.calls = []
 
     def node(self, argv):
@@ -127,7 +145,9 @@ class Fake:
             status = self.statuses.get(argv[3])
             if status is None:
                 return False, ""
-            return True, json.dumps({"idempotencyKey": argv[3], "status": status})
+            body = dict(self.status_bodies.get(argv[3], {}))
+            body.update({"idempotencyKey": argv[3], "status": status})
+            return True, json.dumps(body)
         if argv[:4] == ["acp", "site", "variational", "account"]:
             return True, json.dumps(self.account)
         if argv[:3] == ["acp", "site", "variational"]:
@@ -516,7 +536,7 @@ class ApiPrecheckTests(Base):
         text_equity = api_done()
         text_equity["data"]["equity"] = "49.88"
         cases = [(code, Fake(api=api_error(code))) for code in (
-            "VENUE_DOWN", "KEY_EXPIRED", "KEY_INVALID", "ACCOUNT_PENDING", "NO_ACCOUNT",
+            "VENUE_DOWN", "ACCOUNT_PENDING", "NO_ACCOUNT",
             "VAULT_PENDING", "VAULT_UNAVAILABLE", "READ_INCOMPLETE", "WALLET_MISMATCH",
         )]
         cases.append(("no answer", Fake(api=NO_JSON)))
@@ -659,7 +679,13 @@ class ApiWithdrawTests(Base):
         self.assertEqual([os.path.basename(s[0]) for s in fake.node_steps()], ["cancel.mjs", "close.mjs"])
 
     def test_api_read_failure_files_nothing(self):
-        for answer in (api_error("VENUE_DOWN"), api_error("VAULT_PENDING"), NO_JSON):
+        for answer in (
+            api_error("VENUE_DOWN"),
+            api_error("VAULT_PENDING"),
+            api_error("NO_ACCOUNT"),
+            api_error("VAULT_UNAVAILABLE"),
+            NO_JSON,
+        ):
             with self.subTest(answer=answer):
                 fake = Fake(platforms=[row([], [])], api=answer)
                 out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
@@ -702,6 +728,155 @@ class ApiWithdrawTests(Base):
         self.assertGreater(len(v.step_key(venue, long_id, "close", "ABCDEFGHIJKLMNOPQRST")), 120)
         self.assertNotIn(long_id, keys[1])
         self.assertEqual(keys, [v.api_step_key(venue, long_id, "cancel", "all"), v.api_step_key(venue, long_id, "close", "ABCDEFGHIJKLMNOPQRST")])
+
+
+class DeadKeyPrecheckTests(Base):
+    def dead(self, code="KEY_EXPIRED", read=None, age=0, status="done"):
+        fake = Fake(platforms=[row(equity=0, value=0)], api=api_error(code))
+        venue = self.venue(fake)
+        if read is not None:
+            venue.save_state(WALLET, {"step": "read", "key": "rk", "filedAt": int(self.clock[0]) - age})
+            fake.statuses["rk"] = status
+            fake.status_bodies["rk"] = read
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.check_precheck_shape(out)
+        self.assertEqual((fake.row_reads(), fake.money_steps(), fake.browser_reads(), fake.node_steps()), ([], [], [], []))
+        return out
+
+    def assert_closable(self, out):
+        self.assertTrue(out["readable"])
+        self.assertEqual(out["positions"], [v.dead_key_row()])
+        self.assertEqual(out["positions"][0]["valueUsd"], None)
+        self.assertEqual((out["orders"], out["held"], out["freeUsd"]), ([], [], 0))
+
+    def test_no_fresh_read_is_one_closable_row_and_files_nothing(self):
+        for code in v.DEAD_KEY:
+            with self.subTest(code=code):
+                self.assert_closable(self.dead(code))
+
+    def test_fresh_flat_read_is_empty(self):
+        for read in (dead_facts(), facts(account="none yet")):
+            with self.subTest(read=read["facts"]):
+                out = self.dead(read=read, age=v.READ_FRESH_S - 1)
+                self.assertTrue(out["readable"])
+                self.assertEqual((out["positions"], out["orders"], out["held"], out["freeUsd"]), ([], [], [], 0))
+
+    def test_fresh_small_cash_is_held(self):
+        out = self.dead(read=dead_facts(withdrawable="0.5 USDC"))
+        self.assertEqual(out["positions"], [])
+        self.assertEqual(out["held"], [v.held_row(0.5)])
+
+    def test_anything_unclear_is_the_closable_row(self):
+        cases = {
+            "position": (dead_facts(positions=[("ETH", ETH_FACT)]), 0, "done"),
+            "order": (dead_facts(orders="1 resting: BTC"), 0, "done"),
+            "orders missing": (dead_facts(orders=None), 0, "done"),
+            "orders unknown": (dead_facts(orders="unknown"), 0, "done"),
+            "withdrawable unknown": (dead_facts(withdrawable="unknown USDC"), 0, "done"),
+            "fee unknown": (dead_facts(withdrawable="0.5 USDC", fee="unknown USDC per deposit or withdrawal"), 0, "done"),
+            "cash to withdraw": (dead_facts(withdrawable="12.5 USDC"), 0, "done"),
+            "read too old": (dead_facts(), v.READ_FRESH_S + 1, "done"),
+            "read running": (dead_facts(), 0, "running"),
+            "read failed": (dead_facts(), 0, "not_done"),
+        }
+        for name, (read, age, status) in cases.items():
+            with self.subTest(case=name):
+                self.assert_closable(self.dead(read=read, age=age, status=status))
+
+    def test_unconfirmed_withdraw_stays_unreadable(self):
+        fake = Fake(api=api_error("KEY_INVALID"), statuses={"k1": "unknown"})
+        venue = self.venue(fake)
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+        out = v.precheck(venue, WALLET, ADDRESS)
+        self.assertFalse(out["readable"])
+        self.assertEqual(out["reason"], "withdrawal unconfirmed")
+        self.assertEqual((fake.row_reads(), fake.money_steps(), fake.browser_reads()), ([], [], []))
+
+    def test_orders_fact_forms(self):
+        self.assertEqual(v.fact_orders("none"), [])
+        self.assertIsNone(v.fact_orders("unknown"))
+        self.assertIsNone(v.fact_orders(None))
+        self.assertEqual(v.fact_orders("3 resting: BTC, ETH, BTC"), ["BTC", "ETH"])
+        self.assertIsNone(v.fact_orders("0 resting: BTC"))
+        self.assertIsNone(v.fact_orders("2 resting: BTC, "))
+
+
+class DeadKeyWithdrawTests(Base):
+    def dead(self, account, code="KEY_EXPIRED"):
+        fake = Fake(platforms=[row(equity=0, value=0)], api=api_error(code), account=account)
+        return fake, self.venue(fake, env=PINNED)
+
+    def step_markets(self, fake):
+        return [(c[3], c[c.index("--market") + 1]) for c in fake.calls if "--market" in c]
+
+    def test_cancels_then_closes_then_withdraws_from_the_browser_facts(self):
+        fake, venue = self.dead(dead_facts(positions=[("ETH", ETH_FACT)], orders="1 resting: BTC", withdrawable="40 USDC"))
+        first = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(first, "all")
+        self.assertEqual(self.step_markets(fake), [("cancel", "BTC")])
+        self.assertEqual(first["moved"][0]["key"], "orders:BTC")
+
+        fake.account = dead_facts(positions=[("ETH", ETH_FACT)], withdrawable="40 USDC", key="read-2")
+        second = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(second, "all")
+        self.assertEqual(self.step_markets(fake), [("cancel", "BTC"), ("close", "ETH")])
+        self.assertEqual(second["moved"], [v.moved_row("pos:ETH", "ETH long", 1031.5)])
+
+        fake.account = dead_facts(withdrawable="12.509 USDC", fee="0.2 USDC per deposit or withdrawal", key="read-3")
+        third = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.check_withdraw_shape(third, "all")
+        self.assertEqual(fake.money_steps(), ["cancel", "close", "withdraw"])
+        call = [c for c in fake.calls if c[3:4] == ["withdraw"]][0]
+        self.assertEqual(call[call.index("--amount") + 1], "12.50")
+        self.assertEqual(call[call.index("--fee") + 1], "0.2")
+        self.assertEqual(len(fake.browser_reads()), 3)
+        self.assertEqual(fake.row_reads(), [])
+        self.assertEqual(fake.node_steps(), [])
+
+    def test_unclear_read_files_nothing(self):
+        cases = {
+            "not done": {"idempotencyKey": "rk", "status": "not_done"},
+            "orders missing": dead_facts(orders=None, withdrawable="40 USDC"),
+            "orders unknown": dead_facts(orders="unknown", withdrawable="40 USDC"),
+            "withdrawable unknown": dead_facts(positions=[("ETH", ETH_FACT)], withdrawable="unknown USDC"),
+        }
+        for name, account in cases.items():
+            with self.subTest(case=name):
+                fake, venue = self.dead(account)
+                out = v.withdraw(venue, WALLET, ADDRESS, "all")
+                self.check_withdraw_shape(out, "all")
+                self.assertEqual(out["kept"], [v.kept_row("account", "Variational account", 0, "unreadable")])
+                self.assertEqual((fake.money_steps(), fake.node_steps(), fake.row_reads()), ([], [], []))
+
+    def test_pending_read_is_pending(self):
+        fake, venue = self.dead({"idempotencyKey": "rk", "status": "running"}, code="KEY_INVALID")
+        out = v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(out["pending"], [v.pending_row("account", "Variational account read", 0)])
+        self.assertEqual(fake.money_steps(), [])
+        self.assertEqual(venue.load_state(WALLET)["step"], "read")
+
+    def test_unconfirmed_withdraw_follows_the_facts(self):
+        for withdrawable, flat in (("0.00 USDC", True), ("7.25 USDC", False)):
+            with self.subTest(withdrawable=withdrawable):
+                fake, venue = self.dead(dead_facts(withdrawable=withdrawable))
+                fake.statuses["k1"] = "unknown"
+                venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+                out = v.withdraw(venue, WALLET, ADDRESS, "all")
+                self.check_withdraw_shape(out, "all")
+                self.assertEqual((fake.money_steps(), fake.row_reads()), ([], []))
+                if flat:
+                    self.assertEqual((out["moved"], out["pending"], out["kept"]), ([], [], []))
+                    self.assertIsNone(venue.load_state(WALLET))
+                else:
+                    self.assertEqual(out["kept"], [v.kept_row("cash", "Variational withdrawal", 7.25, "unreadable")])
+                    self.assertEqual(venue.load_state(WALLET)["key"], "k1")
+
+    def test_read_account_saves_a_finished_read(self):
+        venue = self.venue(Fake())
+        outcome, _ = v.read_account(venue, WALLET, None)
+        self.assertEqual(outcome, "done")
+        state = venue.load_state(WALLET)
+        self.assertEqual((state["step"], state["key"], state["filedAt"]), ("read", "read-key", int(self.clock[0])))
 
 
 class ArgsTests(Base):

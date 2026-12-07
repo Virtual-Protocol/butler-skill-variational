@@ -31,6 +31,8 @@ MARKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 API_RETRY_CODES = ("ORDER_UNKNOWN", "RATE_LIMITED", "VENUE_DOWN")
 API_TO_BROWSER = ("API_MARKET_UNSUPPORTED", "KEY_SCOPE_READ")
+DEAD_KEY = ("KEY_EXPIRED", "KEY_INVALID")
+ORDERS_RE = re.compile(r"^(\d+) resting: (.+)$")
 
 
 def real_run(argv, env, timeout):
@@ -397,15 +399,17 @@ def settled_empty(row, state):
     return updated is not None and updated > (num(state.get("filedAt")) or 0)
 
 
+def held_row(value):
+    return {
+        "key": "cash",
+        "title": "Variational cash, below the withdrawal minimum",
+        "valueUsd": round(value, 2),
+    }
+
+
 def held_cash(venue, wallet_id, free, held):
     if EMPTY_USD <= free < min_cash(venue.load_fee(wallet_id)):
-        held.append(
-            {
-                "key": "cash",
-                "title": "Variational cash, below the withdrawal minimum",
-                "valueUsd": round(free, 2),
-            }
-        )
+        held.append(held_row(free))
         return 0.0
     return free
 
@@ -428,6 +432,8 @@ def precheck(venue, wallet_id, address):
         return precheck_out()
     outcome, api = api_read(venue, address)
     if outcome == "failed":
+        if api in DEAD_KEY:
+            return dead_key_precheck(venue, wallet_id)
         return unreadable(api_reason(api))
     if outcome == "done":
         return api_precheck(venue, wallet_id, address, api)
@@ -469,16 +475,21 @@ def precheck(venue, wallet_id, address):
     )
 
 
-def finish_precheck(venue, wallet_id, settled, free, transit, positions, orders, held):
+def finish_precheck(venue, wallet_id, settled, free, transit, positions, orders, held, read=None):
     state = venue.load_state(wallet_id)
     status = None
+    body = None
     if state:
-        status, _ = venue.site_status(state["key"])
+        status, body = venue.site_status(state["key"])
         if status is not None and status not in WAITING and expired(venue, state):
             venue.clear_state(wallet_id)
             state = None
     if state:
         step = str(state.get("step") or "")
+        if step == "read" and status == "done" and read is not None:
+            found = read(state, body)
+            if found is not None:
+                free, positions, held = found
         if status in WAITING:
             if step == "withdraw":
                 transit += money(state.get("amountUsd")) or 0.0
@@ -499,6 +510,106 @@ def fact_number(facts, label):
     if not isinstance(text, str) or text.strip().lower().startswith("unknown"):
         return None
     return num(text)
+
+
+def no_account(facts):
+    return isinstance(facts, dict) and str(facts.get("Account", "")).strip().lower() == "none yet"
+
+
+def fact_position(market, text):
+    parts = [part.strip() for part in text.split(", ")]
+    words = parts[0].split()
+    side = words[0] if words and words[0] in ("long", "short") else ""
+    value = None
+    for part in parts:
+        if part.startswith("value "):
+            value = money(part[6:])
+    return {"key": "pos:" + market, "title": ("%s %s" % (market, side)).strip(), "valueUsd": value, "closable": True}
+
+
+def fact_orders(text):
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if text.lower() == "none":
+        return []
+    match = ORDERS_RE.match(text)
+    if not match or int(match.group(1)) < 1:
+        return None
+    markets = []
+    for market in match.group(2).split(","):
+        market = market.strip()
+        if not MARKET_RE.match(market):
+            return None
+        if market not in markets:
+            markets.append(market)
+    return markets
+
+
+def fact_account(facts):
+    if not isinstance(facts, dict):
+        return None
+    positions = []
+    for label, text in facts.items():
+        if not isinstance(label, str) or not label.startswith("Position "):
+            continue
+        market = label[len("Position "):].strip()
+        if not MARKET_RE.match(market) or not isinstance(text, str):
+            return None
+        positions.append(fact_position(market, text))
+    listed = str(facts.get("Positions", "")).strip().lower()
+    if positions and "Positions" in facts:
+        return None
+    if not positions and listed != "none":
+        return None
+    orders = fact_orders(facts.get("Orders"))
+    withdrawable = fact_number(facts, "Withdrawable")
+    if orders is None or withdrawable is None:
+        return None
+    return positions, orders, withdrawable
+
+
+def dead_key_row():
+    return {
+        "key": "account",
+        "title": "Variational account (trading key ended; checked in the browser at delete)",
+        "valueUsd": None,
+        "closable": True,
+    }
+
+
+def dead_key_read(venue, state, body):
+    if venue.now() - (num(state.get("filedAt")) or 0) >= READ_FRESH_S or not isinstance(body, dict):
+        return None
+    facts = body.get("facts")
+    if no_account(facts):
+        return 0.0, [], []
+    account = fact_account(facts)
+    if account is None:
+        return None
+    positions, orders, withdrawable = account
+    if positions or orders:
+        return None
+    if withdrawable < EMPTY_USD:
+        return 0.0, [], []
+    fee = fact_number(facts, "Transfer fee")
+    if fee is None or fee < 0 or withdrawable >= min_cash(fee):
+        return None
+    return 0.0, [], [held_row(withdrawable)]
+
+
+def dead_key_precheck(venue, wallet_id):
+    return finish_precheck(
+        venue,
+        wallet_id,
+        lambda state: False,
+        0.0,
+        0.0,
+        [dead_key_row()],
+        [],
+        [],
+        read=lambda state, body: dead_key_read(venue, state, body),
+    )
 
 
 def bucket(venue):
@@ -539,7 +650,7 @@ def closed_market(body):
     return "closed" in text or "close-only" in text or "not listed" in text
 
 
-def read_account(venue, wallet_id, state):
+def read_account(venue, wallet_id, state, unconfirmed=False):
     if state and state.get("step") == "read":
         age = venue.now() - (state.get("filedAt") or 0)
         status, body = venue.site_status(state["key"])
@@ -560,6 +671,9 @@ def read_account(venue, wallet_id, state):
             venue.save_state(wallet_id, {"step": "read", "key": key, "filedAt": int(venue.now())})
         return "pending", None
     if status == "done":
+        key = body.get("idempotencyKey")
+        if not unconfirmed and isinstance(key, str) and key:
+            venue.save_state(wallet_id, {"step": "read", "key": key, "filedAt": int(venue.now())})
         return "done", body
     return "unreadable", None
 
@@ -598,16 +712,18 @@ def withdraw(venue, wallet_id, address, mode):
             unconfirmed = money(state.get("amountUsd")) or 0
     api_outcome, api = api_read(venue, address)
     if api_outcome == "failed":
+        if api in DEAD_KEY:
+            return dead_key_withdraw(venue, wallet_id, mode, state, unconfirmed)
         return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
     if api_outcome == "done":
         return api_withdraw(venue, wallet_id, address, mode, api, state, unconfirmed)
-    outcome, account = read_account(venue, wallet_id, state)
+    outcome, account = read_account(venue, wallet_id, state, unconfirmed is not None)
     if outcome == "pending":
         return withdraw_out(mode, pending=[pending_row("account", "Variational account read", 0)])
     if outcome != "done":
         return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
     facts = account.get("facts")
-    if isinstance(facts, dict) and str(facts.get("Account", "")).strip().lower() == "none yet":
+    if no_account(facts):
         return withdraw_out(mode)
     withdrawable = fact_number(facts, "Withdrawable")
     fee = fact_number(facts, "Transfer fee")
@@ -637,54 +753,90 @@ def withdraw(venue, wallet_id, address, mode):
             kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, "position_kept"))
         for o in order_rows(detail) if detail else []:
             kept.append(kept_row(o["key"], o["title"], o["reservedUsd"] or 0, "position_kept"))
-    else:
-        markets = []
-        for o in orders:
-            market = str(o.get("market") or "") if isinstance(o, dict) else ""
-            if market and market not in markets:
-                markets.append(market)
-        for market in markets:
-            if venue.left() < 8:
-                return withdraw_out(mode, moved, pending, kept)
-            result, _ = file_step(
-                venue,
-                wallet_id,
-                "cancel",
-                ["acp", "site", "variational", "cancel", "--market", market],
-                step_key(venue, wallet_id, "cancel", market),
-                market,
-            )
-            title = "%s orders" % market
-            if result == "done":
-                moved.append(moved_row("orders:" + market, title, 0))
-            if result in ("done", "pending", "unknown"):
-                if result != "done":
-                    pending.append(pending_row("orders:" + market, title, 0))
-                return withdraw_out(mode, moved, pending, kept)
-            kept.append(kept_row("orders:" + market, title, 0, "close_failed"))
-        for p in positions:
-            if p["key"] == "account":
-                continue
-            if venue.left() < 8:
-                return withdraw_out(mode, moved, pending, kept)
-            market = p["key"][4:]
-            result, body = file_step(
-                venue,
-                wallet_id,
-                "close",
-                ["acp", "site", "variational", "close", "--market", market],
-                step_key(venue, wallet_id, "close", market),
-                market,
-            )
-            if result == "done":
-                moved.append(moved_row(p["key"], p["title"], p["valueUsd"] or 0))
-                return withdraw_out(mode, moved, pending, kept)
-            if result in ("pending", "unknown"):
-                pending.append(pending_row(p["key"], p["title"], p["valueUsd"] or 0))
-                return withdraw_out(mode, moved, pending, kept)
-            reason = "not_closable" if closed_market(body) else "close_failed"
-            kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, reason))
+        return withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept)
+    markets = []
+    for o in orders:
+        market = str(o.get("market") or "") if isinstance(o, dict) else ""
+        if market and market not in markets:
+            markets.append(market)
+    return browser_steps(venue, wallet_id, mode, markets, positions, withdrawable, fee, moved, pending, kept)
 
+
+def dead_key_withdraw(venue, wallet_id, mode, state, unconfirmed):
+    outcome, account = read_account(venue, wallet_id, state, unconfirmed is not None)
+    if outcome == "pending":
+        if unconfirmed is not None:
+            venue.save_state(wallet_id, state)
+        return withdraw_out(mode, pending=[pending_row("account", "Variational account read", 0)])
+    if outcome != "done":
+        return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
+    facts = account.get("facts")
+    if no_account(facts):
+        return withdraw_out(mode)
+    fee = fact_number(facts, "Transfer fee")
+    if fee is not None and fee >= 0:
+        venue.save_fee(wallet_id, fee)
+    found = fact_account(facts)
+    if unconfirmed is not None:
+        if found is None or found[0] or found[1] or found[2] >= EMPTY_USD:
+            return withdraw_out(mode, kept=[kept_row("cash", "Variational withdrawal", unconfirmed, "unreadable")])
+        venue.clear_state(wallet_id)
+        return withdraw_out(mode)
+    if found is None:
+        return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
+    positions, markets, withdrawable = found
+    moved, pending, kept = [], [], []
+    if mode == "cash":
+        for p in positions:
+            kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, "position_kept"))
+        for market in markets:
+            kept.append(kept_row("orders:" + market, "%s orders" % market, 0, "position_kept"))
+        return withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept)
+    return browser_steps(venue, wallet_id, mode, markets, positions, withdrawable, fee, moved, pending, kept)
+
+
+def browser_steps(venue, wallet_id, mode, markets, positions, withdrawable, fee, moved, pending, kept):
+    for market in markets:
+        if venue.left() < 8:
+            return withdraw_out(mode, moved, pending, kept)
+        result, _ = file_step(
+            venue,
+            wallet_id,
+            "cancel",
+            ["acp", "site", "variational", "cancel", "--market", market],
+            step_key(venue, wallet_id, "cancel", market),
+            market,
+        )
+        title = "%s orders" % market
+        if result == "done":
+            moved.append(moved_row("orders:" + market, title, 0))
+        if result in ("done", "pending", "unknown"):
+            if result != "done":
+                pending.append(pending_row("orders:" + market, title, 0))
+            return withdraw_out(mode, moved, pending, kept)
+        kept.append(kept_row("orders:" + market, title, 0, "close_failed"))
+    for p in positions:
+        if p["key"] == "account":
+            continue
+        if venue.left() < 8:
+            return withdraw_out(mode, moved, pending, kept)
+        market = p["key"][4:]
+        result, body = file_step(
+            venue,
+            wallet_id,
+            "close",
+            ["acp", "site", "variational", "close", "--market", market],
+            step_key(venue, wallet_id, "close", market),
+            market,
+        )
+        if result == "done":
+            moved.append(moved_row(p["key"], p["title"], p["valueUsd"] or 0))
+            return withdraw_out(mode, moved, pending, kept)
+        if result in ("pending", "unknown"):
+            pending.append(pending_row(p["key"], p["title"], p["valueUsd"] or 0))
+            return withdraw_out(mode, moved, pending, kept)
+        reason = "not_closable" if closed_market(body) else "close_failed"
+        kept.append(kept_row(p["key"], p["title"], p["valueUsd"] or 0, reason))
     return withdraw_cash(venue, wallet_id, mode, withdrawable, fee, moved, pending, kept)
 
 
