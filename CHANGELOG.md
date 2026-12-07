@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.3
+
+- A browser account read counts as empty at delete only when both `Withdrawable` and `Balance`
+  are under a cent. Before, `Withdrawable` alone decided, so cash Variational had not released
+  yet (Balance 10, Withdrawable 0) read as empty and the delete could finish with it still there.
+  A missing or unknown `Balance` is never empty. This covers the check before the delete and the
+  re-check of an unconfirmed withdrawal.
+- A finished or pending account read no longer replaces a saved money step (withdraw, close,
+  cancel) whose result is not known yet, for example when its status could not be looked up. The
+  "withdrawal unconfirmed" guard therefore survives the read.
+
 ## 3.1.2
 
 - If the delete's key read answers `VAULT_PENDING` (the vault is not restored from the phone,

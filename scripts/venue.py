@@ -569,6 +569,11 @@ def fact_account(facts):
     return positions, orders, withdrawable
 
 
+def balance_empty(facts):
+    balance = fact_number(facts, "Balance")
+    return balance is not None and abs(balance) < EMPTY_USD
+
+
 def dead_key_row():
     return {
         "key": "account",
@@ -591,6 +596,8 @@ def dead_key_read(venue, state, body):
     if positions or orders:
         return None
     if withdrawable < EMPTY_USD:
+        if not balance_empty(facts):
+            return None
         return 0.0, [], []
     fee = fact_number(facts, "Transfer fee")
     if fee is None or fee < 0 or withdrawable >= min_cash(fee):
@@ -650,6 +657,14 @@ def closed_market(body):
     return "closed" in text or "close-only" in text or "not listed" in text
 
 
+def replaceable(venue, wallet_id):
+    current = venue.load_state(wallet_id)
+    if not current or current.get("step") == "read":
+        return True
+    status, _ = venue.site_status(current["key"])
+    return status in ("done", "not_done", "failed", "rejected", "not_found")
+
+
 def read_account(venue, wallet_id, state, unconfirmed=False):
     if state and state.get("step") == "read":
         age = venue.now() - (state.get("filedAt") or 0)
@@ -667,12 +682,12 @@ def read_account(venue, wallet_id, state, unconfirmed=False):
     status = body.get("status")
     if status in WAITING:
         key = body.get("idempotencyKey")
-        if isinstance(key, str) and key:
+        if not unconfirmed and isinstance(key, str) and key and replaceable(venue, wallet_id):
             venue.save_state(wallet_id, {"step": "read", "key": key, "filedAt": int(venue.now())})
         return "pending", None
     if status == "done":
         key = body.get("idempotencyKey")
-        if not unconfirmed and isinstance(key, str) and key:
+        if not unconfirmed and isinstance(key, str) and key and replaceable(venue, wallet_id):
             venue.save_state(wallet_id, {"step": "read", "key": key, "filedAt": int(venue.now())})
         return "done", body
     return "unreadable", None
@@ -778,7 +793,7 @@ def dead_key_withdraw(venue, wallet_id, mode, state, unconfirmed):
         venue.save_fee(wallet_id, fee)
     found = fact_account(facts)
     if unconfirmed is not None:
-        if found is None or found[0] or found[1] or found[2] >= EMPTY_USD:
+        if found is None or found[0] or found[1] or found[2] >= EMPTY_USD or not balance_empty(facts):
             return withdraw_out(mode, kept=[kept_row("cash", "Variational withdrawal", unconfirmed, "unreadable")])
         venue.clear_state(wallet_id)
         return withdraw_out(mode)

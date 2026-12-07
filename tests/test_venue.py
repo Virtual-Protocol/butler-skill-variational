@@ -50,8 +50,11 @@ ETH_FACT = (
 )
 
 
-def dead_facts(positions=(), orders="none", withdrawable="0.00 USDC", fee="0.1 USDC per deposit or withdrawal", key="read-key"):
-    data = {"Balance": "12.5 USDC", "Withdrawable": withdrawable, "Transfer fee": fee}
+def dead_facts(positions=(), orders="none", withdrawable="0.00 USDC", fee="0.1 USDC per deposit or withdrawal", key="read-key",
+               balance=""):
+    data = {"Balance": withdrawable if balance == "" else balance, "Withdrawable": withdrawable, "Transfer fee": fee}
+    if balance is None:
+        del data["Balance"]
     for market, text in positions:
         data["Position " + market] = text
     if not positions:
@@ -787,6 +790,17 @@ class DeadKeyPrecheckTests(Base):
                 self.assertEqual(out["kept"], [v.kept_row("account", "Variational account", 0, "unreadable")])
                 self.assertEqual((fake.browser_reads(), fake.money_steps(), fake.node_steps()), ([], [], []))
 
+    def test_empty_needs_the_balance_empty_too(self):
+        for name, read in (("cash not released", dead_facts(withdrawable="0 USDC", balance="10 USDC")),
+                           ("balance missing", dead_facts(withdrawable="0 USDC", balance=None)),
+                           ("balance unknown", dead_facts(withdrawable="0 USDC", balance="unknown USDC"))):
+            with self.subTest(case=name):
+                self.fresh_home()
+                self.assert_closable(self.dead(read=read))
+        self.fresh_home()
+        out = self.dead(read=dead_facts(withdrawable="0.004 USDC", balance="0.004 USDC"))
+        self.assertEqual((out["positions"], out["orders"], out["held"], out["freeUsd"]), ([], [], [], 0))
+
     def test_fresh_small_cash_is_held(self):
         out = self.dead(read=dead_facts(withdrawable="0.5 USDC"))
         self.assertEqual(out["positions"], [])
@@ -906,6 +920,47 @@ class DeadKeyWithdrawTests(Base):
                 else:
                     self.assertEqual(out["kept"], [v.kept_row("cash", "Variational withdrawal", 7.25, "unreadable")])
                     self.assertEqual(venue.load_state(WALLET)["key"], "k1")
+
+    def test_unconfirmed_withdraw_needs_the_balance_empty_too(self):
+        for balance, flat in (("10 USDC", False), (None, False), ("0.004 USDC", True)):
+            with self.subTest(balance=balance):
+                self.fresh_home()
+                withdrawable = "0.004 USDC" if flat else "0 USDC"
+                fake, venue = self.dead(dead_facts(withdrawable=withdrawable, balance=balance))
+                fake.statuses["k1"] = "unknown"
+                venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+                out = v.withdraw(venue, WALLET, ADDRESS, "all")
+                self.assertEqual(fake.money_steps(), [])
+                if flat:
+                    self.assertEqual((out["moved"], out["pending"], out["kept"]), ([], [], []))
+                    self.assertIsNone(venue.load_state(WALLET))
+                else:
+                    self.assertEqual(out["kept"], [v.kept_row("cash", "Variational withdrawal", 7.25, "unreadable")])
+                    self.assertEqual(venue.load_state(WALLET)["key"], "k1")
+
+    def test_a_read_never_replaces_an_unsettled_withdraw_step(self):
+        for status, read in ((None, dead_facts(withdrawable="0 USDC")),
+                             ("unknown", dead_facts(withdrawable="7.25 USDC"))):
+            with self.subTest(status=status):
+                self.fresh_home()
+                fake, venue = self.dead(read)
+                if status:
+                    fake.statuses["k1"] = status
+                saved = {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])}
+                venue.save_state(WALLET, saved)
+                v.withdraw(venue, WALLET, ADDRESS, "all")
+                after = venue.load_state(WALLET)
+                self.assertEqual({k: after.get(k) for k in saved}, saved)
+                self.assertEqual(fake.money_steps(), [])
+                out = v.precheck(venue, WALLET, ADDRESS)
+                self.assertFalse(out["readable"])
+                self.assertEqual(out["reason"], "withdrawal unconfirmed")
+        self.fresh_home()
+        fake, venue = self.dead(dead_facts(withdrawable="0 USDC"))
+        fake.statuses["k1"] = "done"
+        venue.save_state(WALLET, {"step": "withdraw", "key": "k1", "amountUsd": 7.25, "filedAt": int(self.clock[0])})
+        v.withdraw(venue, WALLET, ADDRESS, "all")
+        self.assertEqual(venue.load_state(WALLET)["step"], "read")
 
     def test_read_account_saves_a_finished_read(self):
         venue = self.venue(Fake())
