@@ -55,7 +55,7 @@ to that wallet. The owner sees a bind card.
 2. At most one money step.
 
 Each read opens a browser session, and the owner has a daily number of them. The template reads
-only when it needs to, so its 5-minute timer is fine. When few are left, `open` and `deposit`
+only when it needs to, so its 1-minute timer is fine. When few are left, `open` and `deposit`
 are refused (`VARIATIONAL_DUTY_BROWSER_RESERVE`). `close`, `cancel` and `withdraw` still run.
 
 ## Deposit once

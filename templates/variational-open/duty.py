@@ -21,6 +21,7 @@ FEE_RETRY_S = 1800
 BRIDGE_WAIT_S = 3600
 DEPOSIT_WAIT_S = 3600
 DEPOSIT_RECHECK_S = 900
+UNCLEAR_WAIT_S = 300
 MIN_USDC = 1.0
 BASE = 8453
 ARBITRUM = 42161
@@ -177,9 +178,12 @@ def unclear(what):
     n = count("unclear") + 1
     put(unclear=n)
     bevo.log("%s (%d in a row)" % (what, n))
-    bevo.status("unclear")
     if n >= UNCLEAR_LIMIT:
         bevo.fail("Variational gave no clear answer %d times in a row: %s" % (n, what))
+        return
+    at = time.time() + UNCLEAR_WAIT_S
+    put(wait_until=at)
+    bevo.status("unclear", next_at=at)
 
 
 def market_closed():

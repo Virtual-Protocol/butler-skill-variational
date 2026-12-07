@@ -175,8 +175,9 @@ class Variational:
 
 
 class FakeBevo(types.ModuleType):
-    def __init__(self, var, clock, ticks, state):
+    def __init__(self, var, clock, ticks, state, tick_s=TICK_S):
         super().__init__("bevo")
+        self.tick_s = tick_s
         self.SERVICE_ID = SERVICE
         self.BevoError = BevoError
         self.SITE_PENDING = frozenset({"pending_approval", "queued", "running"})
@@ -233,7 +234,7 @@ class FakeBevo(types.ModuleType):
 
     def ticks(self):
         for _ in range(self.n_ticks):
-            self.clock.at += TICK_S
+            self.clock.at += self.tick_s
             yield object()
 
     def status(self, next, last=None, next_at=None, **values):
@@ -256,8 +257,8 @@ class FakeBevo(types.ModuleType):
 PARAMS = {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1}
 
 
-def run(var, clock, ticks=12, params=None, state=None, raw_params=None):
-    fake = FakeBevo(var, clock, ticks, state if state is not None else {})
+def run(var, clock, ticks=12, params=None, state=None, raw_params=None, tick_s=TICK_S):
+    fake = FakeBevo(var, clock, ticks, state if state is not None else {}, tick_s)
     old_bevo, saved = sys.modules.get("bevo"), os.environ.get("PARAMS")
     sys.modules["bevo"] = fake
     os.environ["PARAMS"] = json.dumps(raw_params if raw_params is not None else {**PARAMS, **(params or {})})
@@ -713,6 +714,32 @@ class VariationalOpenTest(unittest.TestCase):
             times = [c["at"] for c in var.calls] + [b["at"] for b in var.bridges]
             self.assertEqual(len(times), len(set(times)), status)
             self.assertClean(var, fake)
+
+
+    def test_22_a_one_minute_timer_opens_a_new_wallet_in_about_ten_minutes(self):
+        clock = Clock()
+        var = Variational(clock)
+        start = clock.now()
+        fake = run(var, clock, ticks=12, tick_s=60)
+        self.assertEqual(timeline(var), ["account", "signup", "account", "bridge", "deposit", "account", "open"])
+        self.assertLessEqual(calls(var, "open")[0]["at"] - start, 600)
+        self.assertEqual(fake.dones[-1][0], "opened")
+        self.assertClean(var, fake)
+
+    def test_23_an_unclear_answer_waits_five_minutes_on_a_one_minute_timer(self):
+        clock = Clock()
+        var = Variational(clock)
+        var.script["account"] = [{"status": "not_done", "summary": "could not read Variational: timeout"}]
+        fake = run(var, clock, ticks=4, tick_s=60)
+        self.assertEqual([c["key"] for c in calls(var, "account")], [k("read", 0)])
+        clock = Clock()
+        var = Variational(clock)
+        var.script["account"] = [{"status": "not_done", "summary": "could not read Variational: timeout"}]
+        fake = run(var, clock, ticks=5, tick_s=60)
+        reads = calls(var, "account")
+        self.assertEqual([c["key"] for c in reads], [k("read", 0), k("read", 1)])
+        self.assertGreaterEqual(reads[1]["at"] - reads[0]["at"], 300)
+        self.assertEqual(fake.fails, [])
 
 
 if __name__ == "__main__":
