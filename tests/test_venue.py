@@ -174,6 +174,10 @@ class Base(unittest.TestCase):
         self.addCleanup(self.home.cleanup)
         self.clock = [1_800_000_000.0]
 
+    def fresh_home(self):
+        self.home = tempfile.TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+
     def venue(self, fake, env=None):
         return v.Venue(run=fake, env=env or {}, now=lambda: self.clock[0], home=self.home.name)
 
@@ -537,7 +541,7 @@ class ApiPrecheckTests(Base):
         text_equity["data"]["equity"] = "49.88"
         cases = [(code, Fake(api=api_error(code))) for code in (
             "VENUE_DOWN", "ACCOUNT_PENDING", "NO_ACCOUNT",
-            "VAULT_PENDING", "VAULT_UNAVAILABLE", "READ_INCOMPLETE", "WALLET_MISMATCH",
+            "VAULT_UNAVAILABLE", "READ_INCOMPLETE", "WALLET_MISMATCH",
         )]
         cases.append(("no answer", Fake(api=NO_JSON)))
         cases.append(("no answer", BadExit()))
@@ -681,7 +685,6 @@ class ApiWithdrawTests(Base):
     def test_api_read_failure_files_nothing(self):
         for answer in (
             api_error("VENUE_DOWN"),
-            api_error("VAULT_PENDING"),
             api_error("NO_ACCOUNT"),
             api_error("VAULT_UNAVAILABLE"),
             NO_JSON,
@@ -750,16 +753,39 @@ class DeadKeyPrecheckTests(Base):
         self.assertEqual((out["orders"], out["held"], out["freeUsd"]), ([], [], 0))
 
     def test_no_fresh_read_is_one_closable_row_and_files_nothing(self):
-        for code in v.DEAD_KEY:
+        self.assertEqual(v.BROWSER_READ, ("KEY_EXPIRED", "KEY_INVALID", "VAULT_PENDING"))
+        for code in v.BROWSER_READ:
             with self.subTest(code=code):
-                self.assert_closable(self.dead(code))
+                self.fresh_home()
+                out = self.dead(code)
+                self.assert_closable(out)
+                self.assertEqual(out["positions"][0]["title"], "Variational account (checked in the browser at delete)")
+                self.assertNotIn("ended", out["positions"][0]["title"])
 
     def test_fresh_flat_read_is_empty(self):
-        for read in (dead_facts(), facts(account="none yet")):
-            with self.subTest(read=read["facts"]):
-                out = self.dead(read=read, age=v.READ_FRESH_S - 1)
-                self.assertTrue(out["readable"])
-                self.assertEqual((out["positions"], out["orders"], out["held"], out["freeUsd"]), ([], [], [], 0))
+        for code in v.BROWSER_READ:
+            for read in (dead_facts(), facts(account="none yet")):
+                with self.subTest(code=code, read=read["facts"]):
+                    self.fresh_home()
+                    out = self.dead(code, read=read, age=v.READ_FRESH_S - 1)
+                    self.assertTrue(out["readable"])
+                    self.assertEqual((out["positions"], out["orders"], out["held"], out["freeUsd"]), ([], [], [], 0))
+
+    def test_other_key_read_failures_stay_unreadable(self):
+        for code in ("VAULT_UNAVAILABLE", "VENUE_DOWN"):
+            with self.subTest(code=code):
+                self.fresh_home()
+                fake = Fake(platforms=[row(equity=0, value=0)], api=api_error(code))
+                out = v.precheck(self.venue(fake), WALLET, ADDRESS)
+                self.assertFalse(out["readable"])
+                self.assertEqual(out["reason"], v.api_reason(code))
+                self.assertEqual((fake.browser_reads(), fake.money_steps()), ([], []))
+
+                fake = Fake(platforms=[row(equity=0, value=0)], api=api_error(code),
+                            account=dead_facts(positions=[("ETH", ETH_FACT)], withdrawable="40 USDC"))
+                out = v.withdraw(self.venue(fake, env=PINNED), WALLET, ADDRESS, "all")
+                self.assertEqual(out["kept"], [v.kept_row("account", "Variational account", 0, "unreadable")])
+                self.assertEqual((fake.browser_reads(), fake.money_steps(), fake.node_steps()), ([], [], []))
 
     def test_fresh_small_cash_is_held(self):
         out = self.dead(read=dead_facts(withdrawable="0.5 USDC"))
@@ -810,7 +836,14 @@ class DeadKeyWithdrawTests(Base):
         return [(c[3], c[c.index("--market") + 1]) for c in fake.calls if "--market" in c]
 
     def test_cancels_then_closes_then_withdraws_from_the_browser_facts(self):
-        fake, venue = self.dead(dead_facts(positions=[("ETH", ETH_FACT)], orders="1 resting: BTC", withdrawable="40 USDC"))
+        for code in v.BROWSER_READ:
+            with self.subTest(code=code):
+                self.fresh_home()
+                self.cancel_close_withdraw(code)
+
+    def cancel_close_withdraw(self, code):
+        fake, venue = self.dead(dead_facts(positions=[("ETH", ETH_FACT)], orders="1 resting: BTC", withdrawable="40 USDC"),
+                                code=code)
         first = v.withdraw(venue, WALLET, ADDRESS, "all")
         self.check_withdraw_shape(first, "all")
         self.assertEqual(self.step_markets(fake), [("cancel", "BTC")])
@@ -849,11 +882,14 @@ class DeadKeyWithdrawTests(Base):
                 self.assertEqual((fake.money_steps(), fake.node_steps(), fake.row_reads()), ([], [], []))
 
     def test_pending_read_is_pending(self):
-        fake, venue = self.dead({"idempotencyKey": "rk", "status": "running"}, code="KEY_INVALID")
-        out = v.withdraw(venue, WALLET, ADDRESS, "all")
-        self.assertEqual(out["pending"], [v.pending_row("account", "Variational account read", 0)])
-        self.assertEqual(fake.money_steps(), [])
-        self.assertEqual(venue.load_state(WALLET)["step"], "read")
+        for code in v.BROWSER_READ:
+            with self.subTest(code=code):
+                self.fresh_home()
+                fake, venue = self.dead({"idempotencyKey": "rk", "status": "running"}, code=code)
+                out = v.withdraw(venue, WALLET, ADDRESS, "all")
+                self.assertEqual(out["pending"], [v.pending_row("account", "Variational account read", 0)])
+                self.assertEqual(fake.money_steps(), [])
+                self.assertEqual(venue.load_state(WALLET)["step"], "read")
 
     def test_unconfirmed_withdraw_follows_the_facts(self):
         for withdrawable, flat in (("0.00 USDC", True), ("7.25 USDC", False)):

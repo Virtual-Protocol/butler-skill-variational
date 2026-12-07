@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.1.2
+
+- If the delete's key read answers `VAULT_PENDING` (the vault is not restored from the phone,
+  so it cannot say whether the duty wallet has a trading key), the delete checks the account in
+  the browser, as for an ended key (`KEY_EXPIRED`, `KEY_INVALID`). Before, it waited 24 hours
+  for "Delete anyway".
+- The account row shown before such a delete reads "Variational account (checked in the browser
+  at delete)". It no longer says the key ended.
+- Every other key read failure (`VAULT_UNAVAILABLE`, `VENUE_DOWN`, `READ_INCOMPLETE`, no answer)
+  still makes the delete wait.
+
 ## 3.1.1
 
 - The `variational-open` template takes the skill's scripts folder as a setting,

@@ -31,7 +31,7 @@ MARKET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 API_RETRY_CODES = ("ORDER_UNKNOWN", "RATE_LIMITED", "VENUE_DOWN")
 API_TO_BROWSER = ("API_MARKET_UNSUPPORTED", "KEY_SCOPE_READ")
-DEAD_KEY = ("KEY_EXPIRED", "KEY_INVALID")
+BROWSER_READ = ("KEY_EXPIRED", "KEY_INVALID", "VAULT_PENDING")
 ORDERS_RE = re.compile(r"^(\d+) resting: (.+)$")
 
 
@@ -432,7 +432,7 @@ def precheck(venue, wallet_id, address):
         return precheck_out()
     outcome, api = api_read(venue, address)
     if outcome == "failed":
-        if api in DEAD_KEY:
+        if api in BROWSER_READ:
             return dead_key_precheck(venue, wallet_id)
         return unreadable(api_reason(api))
     if outcome == "done":
@@ -572,7 +572,7 @@ def fact_account(facts):
 def dead_key_row():
     return {
         "key": "account",
-        "title": "Variational account (trading key ended; checked in the browser at delete)",
+        "title": "Variational account (checked in the browser at delete)",
         "valueUsd": None,
         "closable": True,
     }
@@ -712,7 +712,7 @@ def withdraw(venue, wallet_id, address, mode):
             unconfirmed = money(state.get("amountUsd")) or 0
     api_outcome, api = api_read(venue, address)
     if api_outcome == "failed":
-        if api in DEAD_KEY:
+        if api in BROWSER_READ:
             return dead_key_withdraw(venue, wallet_id, mode, state, unconfirmed)
         return withdraw_out(mode, kept=[kept_row("account", "Variational account", 0, "unreadable")])
     if api_outcome == "done":

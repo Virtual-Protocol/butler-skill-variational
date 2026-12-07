@@ -103,8 +103,10 @@ When the duty wallet has a trading key, the delete reads the account through tha
 (`scripts/venue_read.mjs`) and cancels and closes through it (`cancel.mjs`, `close.mjs`). The
 withdraw is still the `acp site variational withdraw` card. If the key read fails because the key
 ended or Variational no longer knows it, the delete reads the account in the browser
-(`acp site variational account`) and cancels, closes and withdraws there. It never falls back to
-the balance row. Any other failed key read makes the delete wait.
+(`acp site variational account`) and cancels, closes and withdraws there. A key the vault cannot
+answer yet (`VAULT_PENDING`, the vault is not restored from the phone) is treated the same way:
+checked in the browser. It never falls back to the balance row. Any other failed key read makes
+the delete wait.
 
 ## Points and the airdrop
 
