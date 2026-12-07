@@ -11,9 +11,9 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 ## Filing
 
 ```json
-{"recipe": "variational-open@2.3.3", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
+{"recipe": "variational-open@2.3.4", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1},
  "wallet": "new", "fundUsdc": 5, "autoExecute": true,
- "triggers": [{"kind": "timer", "intervalSeconds": 300}]}
+ "triggers": [{"kind": "timer", "intervalSeconds": 60}]}
 ```
 
 - `recipe` is the ref `recipe_search "variational"` returns. No `code` and no `brief`: a brief
@@ -26,7 +26,7 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 - `SIZE_USD` only when the owner names a position size ("a $15 position with $10 at 2x"),
   at most about 90% of `fundUsdc` × `LEVERAGE`.
 - `LEVERAGE` 1 unless the owner names one, at most 5.
-- A 5-minute timer. A quiet tick opens no browser session.
+- A 1-minute timer. A quiet tick opens no browser session.
 - Before filing, the owner hears three things: the duty's own wallet signs by itself; it signs
   that wallet up on Variational, which accepts Variational's Terms; the wallet's balance is the
   most it can lose.
@@ -36,7 +36,7 @@ read → sign up (only if the read says "Account: none yet") → read → Base U
 ## What it does
 
 - **One step a tick.** Each tick sends at most one thing: an account read, a sign-up, the move
-  to Arbitrum, the deposit or the open. Opening takes about 40 minutes from approval.
+  to Arbitrum, the deposit or the open. Opening takes about 10 minutes from approval.
 - **Sign-up.** Only when the read says `Account: none yet`. After it, a new read checks it.
   Still no account after 3 tries: it stops with a note.
 - **Checks before money moves.** The `Market` line must be open, and the size must be at least

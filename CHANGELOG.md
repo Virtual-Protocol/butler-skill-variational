@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.4
+
+- `variational-open`: files with a 1-minute timer instead of 5. It still sends one step a tick,
+  so a new wallet opens in about 10 minutes instead of about 40. A quiet tick opens no browser
+  session, so the browser sessions used stay the same.
+- After an unclear answer it waits 5 minutes before it tries again, so 6 unclear answers in a
+  row still take about 30 minutes before it gives up, as with the 5-minute timer.
+
 ## 2.3.3
 
 - `variational-open`: the status that waits out the owner's browser allowance
