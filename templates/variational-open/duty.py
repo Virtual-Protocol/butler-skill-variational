@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import random
 import re
 import time
 
@@ -228,9 +229,9 @@ def setup_failed(why):
     bevo.done("setup_failed", why=why[:120])
 
 
-def opened(size, price, leverage=None):
+def opened(size, price, leverage=None, side=None):
     put(finished=True)
-    bevo.done("opened", side=SIDE, market=MARKET, size=size, price=price,
+    bevo.done("opened", side=side or SIDE, market=MARKET, size=size, price=price,
               leverage=int(leverage) if leverage is not None else int(LEVERAGE))
 
 
@@ -249,6 +250,7 @@ def phase_status(phase):
 
 SENT = {"n": 0}
 READ = {"api": None}
+RUN_ID = "%016x" % random.getrandbits(64)
 
 
 def site_call(kind, action, args):
@@ -669,6 +671,14 @@ def verify_open(facts):
     if position:
         opened(get("size"), position["price"])
         return
+    if (get("api_open") or {}).get("sent") and count("settle_empty") < 2:
+        n = count("settle_empty") + 1
+        put(settle_empty=n)
+        if n < 2:
+            at = time.time() + API_SETTLE_S
+            put(wait_until=at)
+            bevo.status("opening", side=SIDE, market=MARKET, next_at=at)
+            return
     n = count("open_unknowns") + 1
     put(open_unknowns=n)
     if n >= UNCLEAR_OPENS_LIMIT:
@@ -691,6 +701,7 @@ def script(name, args, key=None):
     if key is not None:
         argv += ["--idempotency-key", key]
         SENT["n"] += 1
+    put(api_tried=True)
     return bevo.run(argv, timeout=SCRIPT_TIMEOUT_S)
 
 
@@ -729,6 +740,8 @@ def server_problem():
 
 def api_off(why):
     put(api="off", api_why=str(why)[:120])
+    if get("api_tried") and get("phase") == "open":
+        put(phase="size")
     bevo.log("trading key path off: %s" % why)
 
 
@@ -916,12 +929,14 @@ def api_step():
     if len(key) > KEY_MAX:
         api_off("the open key is too long")
         return True
-    put(apiopen_n=n + 1, size=size, phase="open", api_open={"key": key, "at": time.time(), "sent": False})
+    put(apiopen_n=n + 1, size=size, phase="open",
+        api_open={"key": key, "at": time.time(), "sent": False, "run": RUN_ID})
     return api_open_step(get("api_open"))
 
 
 def api_open_step(flight):
-    flight = {**flight, "at": time.time()}
+    sent = bool(flight.get("sent")) or flight.get("run") != RUN_ID
+    flight = {**flight, "at": time.time(), "sent": sent, "run": RUN_ID}
     put(api_open=flight)
     args = ["--market", MARKET, "--side", SIDE, "--usd", plain(get("size")), "--leverage", str(int(LEVERAGE))]
     take_api_open(flight, script("open", args, flight["key"]))
@@ -968,7 +983,10 @@ def take_api_open(flight, result):
                    num(position.get("leverage")))
             return
         if code == "POSITION_CONFLICT":
-            opened(get("size"), None)
+            held_size = num(data.get("positionSize"))
+            held_side = position.get("side") if position.get("side") in ("long", "short") else \
+                "long" if held_size and held_size > 0 else "short" if held_size and held_size < 0 else None
+            opened(get("size"), num(position.get("entryPrice")), num(position.get("leverage")), held_side)
             return
         if code in OPEN_DEAD_KEY or (flight.get("sent") and (code in OPEN_OFF or code in OPEN_NEW_KEY
                                                             or code in OPEN_REFUSED)):

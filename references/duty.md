@@ -69,9 +69,10 @@ From 3.1.0 the `variational-open` template opens through a trading key when it c
   `account.mjs`. With no key, it makes one, once, with `key_create.mjs`. That costs about two
   browser sessions.
 - The open is `open.mjs`. Its leverage step can file the leverage card.
-- An open that may have gone out is only ever run again with the same key. If the key dies,
-  the duty waits 5 minutes, reads the account in the browser, and opens there only when no
-  position shows.
+- An open that may have gone out is only ever run again with the same key, also after a
+  restart. If the key dies, the duty opens in the browser only after two browser reads, 5
+  minutes apart, show no position.
+- Whenever it leaves the API path, its first browser step is an account read, never an open.
 - Anything that stops the API path before an order goes out (no skill, no cards, no key, a
   market the API cannot trade, a margin mode it cannot switch) falls back to the browser open.
 - The key stays with the duty wallet. Deleting the duty uses it for the teardown.

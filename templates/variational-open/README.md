@@ -56,8 +56,8 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 ## What it will not do
 
 - **Open or deposit twice.** Every key is saved before it is sent. An API open that may have
-  gone out is run again only with its own key; if the key dies, it waits 5 minutes and reads
-  the account in the browser before any browser open.
+  gone out is run again only with its own key. If the key dies, it opens in the browser only
+  after two empty browser reads 5 minutes apart.
 - **Sign up without a read** that says the wallet has no account, or move money before the
   account exists.
 - **Set a take profit or stop loss, close, or withdraw.** The position stays open with no stop

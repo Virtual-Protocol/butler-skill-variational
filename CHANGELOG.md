@@ -12,8 +12,9 @@
   `minNotional`.
 - It never opens twice. An open that may have gone out (`submitted`, a timeout,
   `ORDER_UNKNOWN`, a rate limit, any unknown answer) is run again only with the same key.
-  A dead key after that (`KEY_EXPIRED`, `KEY_INVALID`, `NO_ACCOUNT`, ...) waits 5 minutes and
-  reads the account in the browser before any browser open.
+  An open cut off by a restart counts as sent. A dead key after a sent open (`KEY_EXPIRED`,
+  `KEY_INVALID`, `NO_ACCOUNT`, ...) opens in the browser only after two empty browser reads at
+  least 5 minutes apart. Leaving the API path always reads the account in the browser first.
 - A new open key only for leverage failures (`LEVERAGE_NOT_SET`, `LEVERAGE_UNKNOWN`,
   `KEY_REUSED`; twice, then the browser) and refusals (`ORDER_REJECTED`, `SIZE_TOO_BIG`,
   `SIZE_INVALID`; three times, then `open_failed`), and only when no earlier try with that key
