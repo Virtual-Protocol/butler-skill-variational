@@ -10,8 +10,7 @@ metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational o
 Your owner names **Variational** (Omni, omni.variational.io) and wants to:
 
 - **Look** - "my Variational balance", "my positions there", "my orders": step 1, then stop.
-- **Which markets there are, and which are open** - "what can I trade on Variational?",
-  "does it have crypto?", "which swaps are closed now?", "is gold trading?":
+- **Markets** - "what can I trade?", "any crypto?", "is gold open?":
   `acp site variational markets`, then stop (`references/account.md`).
 - **Points and the airdrop** - "my Variational points", "next drop", "$VAR airdrop":
   `acp site variational points`, then stop (`references/account.md`).
@@ -35,9 +34,8 @@ not say is on Variational. Every Variational act and read is `acp site variation
    Never work out a liquidation price, a fee or a PnL yourself, and never compare two
    liquidation prices: whether one came closer is only what the read or the card says
    ("13% below the mark", "closer"). A long's liquidation price rising is it coming closer.
-3. **Butler opens at 1x to 5x, and 1x unless they name one.** That is Butler's own limit,
-   not Variational's: Variational itself allows more on many markets. Never say Variational
-   only offers 1x to 5x. An open sets the leverage for the whole market, so it re-levers a
+3. **Leverage is 1 to 5, and 1 unless they name one.** Butler's limit, not
+   Variational's. An open sets the leverage for the whole market, so it re-levers a
    position already open there: say so.
 4. **No access code, ever.** Variational needs none, and the server handles one if it ever
    asks; your owner only approves the `signup` card (`references/setup.md`). Never ask for
@@ -183,8 +181,8 @@ a size). `SITE_*` codes come with their own message: relay it.
 
 - **Sizes:** Variational's own minimum (the read's `Market` line, per market and side, not
   Hyperliquid's $15) and maximum order size.
-- **Leverage:** Butler opens at 1 to 5 (Variational allows more). **Margin:** cross unless
-  they ask for isolated, and a position keeps its mode.
+- **Leverage:** 1 to 5. **Margin:** cross unless they ask for isolated, and a position keeps
+  its mode.
 - **Money moves:** a deposit is USDC from Butler's wallet on Arbitrum. A withdrawal goes
   back to Butler's wallet only.
 
