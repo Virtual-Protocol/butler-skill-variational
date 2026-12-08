@@ -1,46 +1,44 @@
 # Changelog
 
-## 3.1.3
+## 3.0.0
 
-- A browser account read counts as empty at delete only when both `Withdrawable` and `Balance`
-  are under a cent. Before, `Withdrawable` alone decided, so cash Variational had not released
-  yet (Balance 10, Withdrawable 0) read as empty and the delete could finish with it still there.
-  A missing or unknown `Balance` is never empty. This covers the check before the delete and the
-  re-check of an unconfirmed withdrawal.
-- A finished or pending account read no longer replaces a saved money step (withdraw, close,
-  cancel) whose result is not known yet, for example when its status could not be looked up. The
-  "withdrawal unconfirmed" guard therefore survives the read.
-- Small cash under the withdrawal minimum is shown as held only when `Balance` is under that
-  minimum too. Withdrawable 0.5 with Balance 10 is the closable account row, not "held $0.50".
+### Builder API path (testnet today)
 
-## 3.1.2
+- Used when the vault holds a trading key for the wallet. Without a key nothing changes.
+  Node 22+, no npm packages.
+- Step 0 runs `scripts/status.mjs` once per errand to pick the path (`api`, `site` or
+  `stop`); `references/api.md` holds every script, code and key rule.
+- Opens and limits set leverage through the server's `leverage` card first (needs bevo-server
+  with `VARIATIONAL_LEVERAGE_ACTION_ENABLED`).
+- open.mjs and limit.mjs take `--margin isolated` (cross by default; an add follows the
+  position's mode). Before ordering they check Variational's mode for the market: the API
+  cannot switch it, so a market on the other mode sends nothing and answers
+  `MARGIN_MODE_SITE`, and Butler files the `acp site` card, which switches and trades in one
+  approval. Also `MARGIN_MODE_HELD` and `MARGIN_MODE_UNSUPPORTED`.
+- The step-2 notes on more margin and on a deposit moved to `references/flows.md`
+  (§ More margin, § Before a deposit); what they say is unchanged.
 
-- If the delete's key read answers `VAULT_PENDING` (the vault is not restored from the phone,
-  so it cannot say whether the duty wallet has a trading key), the delete checks the account in
-  the browser, as for an ended key (`KEY_EXPIRED`, `KEY_INVALID`). Before, it waited 24 hours
-  for "Delete anyway".
-- The account row shown before such a delete reads "Variational account (checked in the browser
-  at delete)". It no longer says the key ended.
-- Every other key read failure (`VAULT_UNAVAILABLE`, `VENUE_DOWN`, `READ_INCOMPLETE`, no answer)
-  still makes the delete wait.
+### Butler makes its own trading key
 
-## 3.1.1
+- `scripts/key_create.mjs`: the Ed25519 seed is made in the container and never leaves the
+  vault; the owning wallet approves one `apikey` card, then a no-card `apikey-finish` read
+  creates it. Also `scripts/key_revoke.mjs`. status.mjs adds `pending`, `retired` and
+  `keyAction`. Needs bevo-server with `VARIATIONAL_APIKEY_ACTION_ENABLED`.
+- `key_create.mjs` also works in a vault the phone has not restored yet.
+- In a duty, API trades and the key scripts follow the server's duty rules before touching
+  the vault: its own wallet only (`DUTY_WALLET_REQUIRED`) and live with auto-execute
+  (`DUTY_NOT_HANDS_FREE`). Close and cancel need only its own wallet.
 
-- The `variational-open` template takes the skill's scripts folder as a setting,
-  `VARIATIONAL_SCRIPTS` (what `echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts`
-  prints), instead of reading `BEVO_SKILLS_DIR`. The hub validator refuses that env read.
-- The trading key path runs only when the setting is a full path ending in
-  `variational/scripts`, the four scripts are there, and the `SKILL.md` beside it is the
-  `variational` skill at 3.1.0 or later. Anything else turns only that path off: the duty
-  opens in the browser, as before 3.1.0.
+### The `variational-open` template opens through the API
 
-## 3.1.0
-
-- The `variational-open` template now opens through the Builder API when the duty can make a
-  trading key. After the deposit it checks the installed skill (3.1.0 or later, with
-  `account.mjs`, `key_create.mjs`, `open.mjs` and `venue_read.mjs`) and the server's
-  `apikey`, `apikey-finish` and `leverage` cards, reads the account with `account.mjs`, and
-  makes one key with `key_create.mjs` (key `vo:<duty>:apikey:<n>`) when there is none.
+- It takes the skill's scripts folder as a setting, `VARIATIONAL_SCRIPTS` (what
+  `echo ${BEVO_SKILLS_DIR:-$HOME/skills}/variational/scripts` prints). The API path runs only
+  when it is a full path ending in `variational/scripts`, the four scripts are there, and the
+  `SKILL.md` beside it is the `variational` skill at 3.0.0 or later. Anything else turns only
+  that path off: the duty opens in the browser.
+- After the deposit it checks the server's `apikey`, `apikey-finish` and `leverage` cards,
+  reads the account with `account.mjs`, and makes one key with `key_create.mjs` (key
+  `vo:<duty>:apikey:<n>`) when there is none.
 - It opens with `open.mjs` (key `vo:<duty>:apiopen:<n>`) only when the key's account shows at
   least 90% of the balance the browser saw. It sizes from the key's equity and the market's
   `minNotional`.
@@ -58,65 +56,27 @@
   browser as before. A full browser budget waits an hour with the same key.
 - No new notes or status states. Filed duties keep their old code until filed again.
 
-## 3.0.4
+### Deleting a duty
 
-- If the delete's key read fails because the trading key ended or Variational no longer knows
-  it (`KEY_EXPIRED`, `KEY_INVALID`), the delete reads the account in the browser
-  (`acp site variational account`) and cancels, closes and withdraws there, one step per pass.
-  Before, it waited 24 hours for "Delete anyway".
-- The check before the delete files nothing on a dead key. It shows one account row to close,
-  and shows the account empty only after a browser read under 10 minutes old found no
-  position, no resting order (the new `Orders` fact) and no cash above the withdrawal minimum.
-- Positions and orders come only from the browser read. It never falls back to the balance
-  row. A read that is missing a fact or says `unknown` files nothing and waits.
-- Every other key read failure still makes the delete wait.
-
-## 3.0.3
-
-- Deleting a duty now reads its Variational account through the duty wallet's trading key
+- The delete reads the duty's Variational account through the duty wallet's trading key
   (`scripts/venue_read.mjs`), when it has one. Before, it read only the server's balance row,
   which a key-only account does not have, so the money there was missed.
 - With a key, the delete cancels and closes through the key (`cancel.mjs --all`, `close.mjs`).
   The withdraw is still the `acp site` card, and runs only once the key read shows no position
-  and no order.
-- If the key read fails, the delete waits. It never falls back to the balance row.
-- Under the delete's wallet pin, only reads, `close` and `cancel` run. `open`, `limit`,
-  `reverse`, `tpsl`, `leverage` and the key scripts are still refused.
-
-## 3.0.2
-
-- In a duty, key_create.mjs and key_revoke.mjs follow the trade rules before touching the
-  vault: the duty's own wallet only (`DUTY_WALLET_REQUIRED`) and live with auto-execute
-  (`DUTY_NOT_HANDS_FREE`). A duty on the main wallet no longer writes a half-made key into
-  the main wallet's item before the server refuses it.
-
-## 3.0.1
-
-- open.mjs and limit.mjs take `--margin isolated` (cross by default; an add follows the
-  position's mode). Before ordering they check Variational's mode for the market: the API
-  cannot switch it, so a market on the other mode (an isolated position closed through the
-  API leaves it isolated) sends nothing and answers `MARGIN_MODE_SITE`, and Butler files the
-  `acp site` card, which switches and trades in one approval. Also `MARGIN_MODE_HELD` and
-  `MARGIN_MODE_UNSUPPORTED`.
-
-## 3.0.0
-
-- Builder API path (testnet today) when the vault holds a trading key for the wallet;
-  opens/limits set leverage through the server's `leverage` card first (needs bevo-server
-  with `VARIATIONAL_LEVERAGE_ACTION_ENABLED`); Node 22+, no npm packages; without a key
-  nothing changes.
-- Step 0 runs `scripts/status.mjs` once per errand to pick the path (`api`, `site` or
-  `stop`); `references/api.md` holds every script, code and key rule.
-- The step-2 notes on more margin and on a deposit moved to `references/flows.md`
-  (§ More margin, § Before a deposit); what they say is unchanged.
-- Butler makes its own trading key: `scripts/key_create.mjs` (the Ed25519 seed is made in
-  the container and never leaves the vault; the owning wallet approves one `apikey` card,
-  then a no-card `apikey-finish` read creates it) and `scripts/key_revoke.mjs`; status.mjs
-  adds `pending`, `retired` and `keyAction`. Needs bevo-server with
-  `VARIATIONAL_APIKEY_ACTION_ENABLED`.
-- In a duty, API trades follow the server's duty rules: its own wallet only
-  (`DUTY_WALLET_REQUIRED`) and live with auto-execute (`DUTY_NOT_HANDS_FREE`); close and cancel
-  need only its own wallet. `key_create.mjs` also works in a vault the phone has not restored yet.
+  and no order. Under the delete's wallet pin, only reads, `close` and `cancel` run.
+- If the key read answers `KEY_EXPIRED`, `KEY_INVALID` or `VAULT_PENDING` (the vault is not
+  restored from the phone, so it cannot say whether there is a key), the delete reads the
+  account in the browser (`acp site variational account`) and cancels, closes and withdraws
+  there, one step per pass. Before, it waited 24 hours for "Delete anyway". The account row
+  reads "Variational account (checked in the browser at delete)".
+- The browser path shows the account empty only after a read under 10 minutes old found no
+  position, no resting order (the new `Orders` fact), and `Withdrawable` and `Balance` both
+  under a cent. A missing or unknown fact files nothing and waits. Small cash under the
+  withdrawal minimum is shown as held only when `Balance` is under that minimum too.
+- A finished or pending account read never replaces a saved money step (withdraw, close,
+  cancel) whose result is not known yet.
+- Every other key read failure (`VAULT_UNAVAILABLE`, `VENUE_DOWN`, `READ_INCOMPLETE`, no answer)
+  still makes the delete wait. It never falls back to the balance row.
 
 ## 2.3.4
 

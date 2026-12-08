@@ -203,7 +203,7 @@ class Variational:
 
 
 class FakeApi:
-    def __init__(self, var, has_key=False, equity=None, version="3.1.0", scripts=API_SCRIPTS,
+    def __init__(self, var, has_key=False, equity=None, version="3.0.0", scripts=API_SCRIPTS,
                  actions=("apikey", "apikey-finish", "apikey-revoke", "leverage"), enabled=True,
                  skill="variational", folder="variational"):
         self.var, self.has_key, self.equity = var, has_key, equity
@@ -1056,7 +1056,7 @@ class VariationalOpenTest(unittest.TestCase):
         for kw, planned, lists in (({"actions": ("leverage", "apikey-finish")}, None, 1),
                                    ({"enabled": False}, None, 1),
                                    ({"scripts": ("account", "open", "venue_read")}, None, 0),
-                                   ({"version": "3.0.4"}, None, 0),
+                                   ({"version": "2.3.4"}, None, 0),
                                    ({}, err("KEY_CREATE_UNAVAILABLE", siteCode="SITE_NOT_ENABLED"), 1),
                                    ({}, err("KEY_CREATE_NOT_DONE"), 1),
                                    ({}, err("ENV_MISMATCH"), 1)):
@@ -1095,7 +1095,7 @@ class VariationalOpenTest(unittest.TestCase):
                                 ({}, {"VARIATIONAL_SCRIPTS": "skills/variational/scripts"}, "not a full path"),
                                 ({"folder": "other"}, {}, "variational/scripts"),
                                 ({"skill": "outcome-xyz"}, {}, "not the variational skill"),
-                                ({"version": "3.0.4"}, {}, "older than 3.1.0"),
+                                ({"version": "2.3.4"}, {}, "older than 3.0.0"),
                                 ({"scripts": ("account", "key_create", "open")}, {}, "venue_read.mjs")):
             for state, first in ((open_state(phase="size", venue_usd=4.37), ["account", "open"]),
                                  (None, ["account", "bridge", "deposit", "account", "open"])):

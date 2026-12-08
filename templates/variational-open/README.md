@@ -12,7 +12,7 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 ## Filing
 
 ```json
-{"recipe": "variational-open@3.1.2", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1,
+{"recipe": "variational-open@3.0.0", "params": {"MARKET": "ETH", "SIDE": "long", "LEVERAGE": 1,
  "VARIATIONAL_SCRIPTS": "<full path>"}, "wallet": "new", "fundUsdc": 5, "autoExecute": true,
  "triggers": [{"kind": "timer", "intervalSeconds": 60}]}
 ```
@@ -41,7 +41,7 @@ read → sign up (only if no account) → read → Base USDC to Arbitrum → dep
 - **One step a tick.** Each tick sends at most one thing: a browser read, a sign-up, the move
   to Arbitrum, the deposit, the key or the open. Key reads send nothing.
 - **API first.** After the deposit the duty makes one trading key for its wallet and opens
-  through it. Without the skill's 3.1.0 scripts, the server's key cards or a key, it opens in
+  through it. Without the skill's 3.0.0 scripts, the server's key cards or a key, it opens in
   the browser. The key stays for the teardown.
 - **Sign-up.** Only when the read says `Account: none yet`. After it, a new read checks it.
   Still no account after 3 tries: it stops with a note.
