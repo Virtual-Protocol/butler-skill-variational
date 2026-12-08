@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.5
+
+- "What can I trade on Variational?" and "does it have crypto?" are one `markets` read. It now
+  lists the perps too: how many, and the 25 most traded (BTC, ETH, SOL...). Before, it named
+  only swaps, and Butler said Variational had no crypto (VP-4033 retest, 2026-11-27).
+- `Trading now` and `Closed now` are swaps only, never all of Variational's markets.
+- 1x to 5x is Butler's own limit, not Variational's. Butler no longer says Variational only
+  offers 1x to 5x.
+- Needs the server whose `markets` read has `Perps listed`; an older one lists swaps only.
+
 ## 2.3.4
 
 - `variational-open`: files with a 1-minute timer instead of 5. It still sends one step a tick,
