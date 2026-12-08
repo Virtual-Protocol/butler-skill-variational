@@ -6,18 +6,25 @@ may run reads from its own wallet (`references/duty.md`).
 
 ## `acp site variational markets`
 
-Which swaps (commodities, indexes) trade now, from Variational's public market list. No
-sign-in, so it works before Butler has a Variational account.
+Which markets Variational lists, and which swaps (commodities, indexes) trade now, from
+Variational's public market list. No sign-in, so it works before Butler has a Variational
+account.
 
 | Fact | Means |
 | --- | --- |
+| `Perps listed` | how many perps Variational lists: crypto, stocks and commodities |
+| `Most traded perps` | the 25 perps with the most trading in the last 24 hours, as `<SYMBOL> (<name>)`; `<SYMBOL>` is what `--market` takes (`ETH`, `BTC`) |
 | `Trading now` | the swaps showing prices now, each by the name `--market` takes (gold is `XAUS`) |
 | `Closed now` | the swaps with no prices now: outside their hours, a weekend or a holiday |
 | `Read at` | when the list was read |
 | `Note` | the list can be up to 10 minutes behind a market opening or closing |
 
-Say it as the list says it, and that it can be a few minutes behind ("cocoa and FANG+ are
-closed right now, as of a minute ago"). Use each name exactly as listed
+"What can I trade?" or "does it have crypto?": name a few of the most traded perps (BTC, ETH,
+SOL...) and say how many perps it lists in all, then the swaps. A market missing from the 25
+can still be listed: its `account --market` line says. `Trading now` and `Closed now` are
+swaps only: never call them all of Variational's markets. The list says nothing about
+leverage. Say swap hours as the list says them, and that they can be a few minutes behind
+("cocoa and FANG+ are closed right now, as of a minute ago"). Use each name exactly as listed
 for `--market`. Stock perps (AAPL, NVDA, ...) are not in it: their
 `account --market` line answers. Before filing on any market, its `account --market` line
 is Variational's own answer; `markets` never replaces it.
