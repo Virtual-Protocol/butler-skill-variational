@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.3.6
+
+- Butler never names Variational's own top leverage. No read gives one, so Butler had made one
+  up ("Variational goes up to 20x", VP-4033 retest, 2026-12-09). It still says 1x to 5x is
+  Butler's own limit.
+- The Limits list drops its leverage line: rule 3 already says it.
+
 ## 2.3.5
 
 - "What can I trade on Variational?" and "does it have crypto?" are one `markets` read. It now

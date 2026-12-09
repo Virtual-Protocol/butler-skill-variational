@@ -1,7 +1,7 @@
 ---
 name: variational
 description: "Look up or trade on Variational Omni from Butler's wallet: balance, positions, orders (read live), deposit, open, close, limit, TP/SL, cancel, withdraw, each a card. Duties use their own wallet."
-version: 2.3.5
+version: 2.3.6
 metadata: {"butler":{"moneyMoving":true,"keywords":["variational","variational omni","omni.variational.io","trade on variational","long on variational","short on variational","variational position","close my variational","variational balance","variational account","variational orders","deposit to variational","withdraw from variational","variational limit order","variational take profit","variational stop loss","cancel variational order","variational points","variational airdrop","$VAR airdrop","variational next drop","variational duty"],"templates":["variational-open"],"venue":{"id":"variational","precheck":["python3","scripts/venue.py","precheck"],"withdraw":["python3","scripts/venue.py","withdraw"]},"requires":{"bins":["acp","bevo-read","python3"]}}}
 ---
 
@@ -34,9 +34,9 @@ not say is on Variational. Every Variational act and read is `acp site variation
    Never work out a liquidation price, a fee or a PnL yourself, and never compare two
    liquidation prices: whether one came closer is only what the read or the card says
    ("13% below the mark", "closer"). A long's liquidation price rising is it coming closer.
-3. **Leverage is 1 to 5, and 1 unless they name one.** Butler's limit, not
-   Variational's. An open sets the leverage for the whole market, so it re-levers a
-   position already open there: say so.
+3. **Leverage is 1 to 5, and 1 unless they name one.** Butler's limit. Never
+   name a Variational maximum (no read has one). An open sets the whole market's leverage,
+   so it re-levers a position open there: say so.
 4. **No access code, ever.** Variational needs none, and the server handles one if it ever
    asks; your owner only approves the `signup` card (`references/setup.md`). Never ask for
    one, never repeat one they paste, and never put one in a command.
@@ -181,8 +181,7 @@ a size). `SITE_*` codes come with their own message: relay it.
 
 - **Sizes:** Variational's own minimum (the read's `Market` line, per market and side, not
   Hyperliquid's $15) and maximum order size.
-- **Leverage:** 1 to 5. **Margin:** cross unless they ask for isolated, and a position keeps
-  its mode.
+- **Margin:** cross unless they ask for isolated, and a position keeps its mode.
 - **Money moves:** a deposit is USDC from Butler's wallet on Arbitrum. A withdrawal goes
   back to Butler's wallet only.
 
