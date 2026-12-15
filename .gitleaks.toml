@@ -71,3 +71,9 @@ id = "named-seed-phrase"
 description = "Seed phrase (12-24 words) assigned to a seed-like name"
 regex = '''(?i)(?:mnemonic|seed[_\- ]?phrase|recovery[_\- ]?phrase|secret[_\- ]?phrase)[a-z0-9_.\-]{0,16}["'`]?\s*(?::|=)\s*["'`]((?:[a-z]+\s+){11,23}[a-z]+)["'`]'''
 secretGroup = 1
+
+[[rules]]
+id = "public-test-mnemonic"
+description = "Well-known public test seed phrase (Hardhat/Anvil, BIP-39 test vectors): generate keys at test time instead"
+regex = '''(?i)\b((?:test\s+){11}junk|(?:abandon\s+){11}about|(?:abandon\s+){23}art|(?:zoo\s+){11}wrong|(?:zoo\s+){23}vote|legal\s+winner\s+thank\s+year\s+wave\s+sausage\s+worth\s+useful\s+legal\s+winner\s+thank\s+yellow)\b'''
+secretGroup = 1
